@@ -24,12 +24,179 @@
   </head>
   <body>
     <div id="app">
-      <!-- Top Bar -->
-      <header class="topbar">
+      <section id="appearance" popover aria-label="Customize workspace">
+        <div class="layout-heading">
+          <h3>Customize workspace</h3>
+          <button type="button" popovertarget="appearance" popovertargetaction="hide" aria-label="Close customization">×</button>
+        </div>
+        <div class="layout-tabs">
+          <button data-view="panels" aria-pressed="true">Panels</button>
+          <button data-view="style" aria-pressed="false">Appearance</button>
+        </div>
+        <div id="panel-editor">
+          <div id="panel-sides" aria-label="Select a panel"></div>
+          <div class="panel-size">
+            <label for="edge-size">Panel size</label>
+            <input type="range" min="32" max="72" step="2" id="edge-size">
+            <output id="size-value" for="edge-size"></output>
+          </div>
+          <label>Swap panel with<select id="edge-swap"></select></label>
+          <label>Watchlist, News &amp; AI<select id="drawer-edge"></select></label>
+          <div class="panel-size" id="drawer-controls">
+            <label for="drawer-size">Open panel</label>
+            <input type="range" min="220" max="760" step="2" id="drawer-size">
+            <output id="drawer-value" for="drawer-size"></output>
+          </div>
+          <div class="layout-sub"><strong>Panel tools</strong><select id="add-tool" aria-label="Add or move a tool"></select></div>
+          <div id="panel-tools"></div>
+          <p>Drag rows onto an edge above, or hold Alt and drag a tool directly on the chart toolbars.</p>
+        </div>
+        <div id="appearance-editor" hidden>
+        <div class="accent-options" role="group" aria-label="Interface accent">
+          <span>Accent</span>
+          <button data-tone="Blue" title="Blue" aria-label="Blue"></button>
+          <button data-tone="Violet" title="Violet" aria-label="Violet"></button>
+          <button data-tone="Teal" title="Teal" aria-label="Teal"></button>
+          <button data-tone="Rose" title="Rose" aria-label="Rose"></button>
+          <button data-tone="Amber" title="Amber" aria-label="Amber"></button>
+        </div>
+        <label>Compact spacing<input type="checkbox" data-pref="compact"></label>
+        <button id="open-chart-options" class="tb-btn">Chart settings <span>›</span></button>
+        </div>
+        <div class="layout-end">
+          <button id="layout-reset" title="Restore the four panels, their tools, sizes, spacing and accent">Reset to default view</button>
+          <button id="layout-undo" hidden>Undo reset</button>
+          <button class="tb-btn primary" popovertarget="appearance" popovertargetaction="hide">Done</button>
+        </div>
+      </section>
+      <nav class="edge" data-edge="left" aria-label="Left toolbar"></nav>
+      <nav id="right-dock-rail" class="right-rail edge" data-edge="right" aria-label="Workspace tools">
+          <button
+            id="rail-watchlist-btn"
+            type="button"
+            class="right-rail-btn active"
+            data-panel="watchlist"
+            data-tooltip="Watchlist"
+            title="Watchlist"
+            aria-label="Watchlist"
+            aria-pressed="true"
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v17l-7-4-7 4Z"/><path d="M9 8h6m-6 4h4"/></svg>
+            <span class="nav-label">Watchlist</span>
+          </button>
+
+          <button
+            id="rail-news-btn"
+            type="button"
+            class="right-rail-btn"
+            data-panel="news"
+            data-tooltip="News &amp; Analysis"
+            title="News &amp; Analysis"
+            aria-label="News and Analysis"
+            aria-pressed="false"
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19a2 2 0 0 1-2-2V7h4m-2 12h14a2 2 0 0 0 2-2V4H7v13a2 2 0 0 1-2 2Z"/><path d="M11 8h6m-6 4h6m-6 3h3"/></svg>
+            <span id="news-count-badge" class="rail-badge hidden">0</span>
+            <span class="nav-label">News</span>
+          </button>
+
+          <button
+            id="rail-gemini-btn"
+            type="button"
+            class="right-rail-btn right-rail-gemini"
+            data-panel="gemini"
+            data-tooltip="AI"
+            title="AI"
+            aria-label="AI"
+            aria-pressed="false"
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 4q1 8 8 9-7 1-8 9-1-8-8-9 7-1 8-9Z"/><path d="M19 2v6m-3-3h6"/></svg>
+            <span class="nav-label">AI</span>
+          </button>
+
+          <button
+            id="rail-notes-btn"
+            type="button"
+            class="right-rail-btn right-rail-notes"
+            data-panel="notes"
+            data-tooltip="Notes"
+            title="Notes"
+            aria-label="Notes"
+            aria-pressed="false"
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h6"/><path d="M19 2l3 3-10 10-4 1 1-4Z"/></svg>
+            <span class="nav-label">Notes</span>
+          </button>
+
+          <button
+            id="rail-journal-btn"
+            type="button"
+            class="right-rail-btn right-rail-journal"
+            data-panel="journal"
+            data-tooltip="Trade Journal"
+            title="Trade Journal"
+            aria-label="Trade Journal"
+            aria-pressed="false"
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h13v18H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm2 0v18"/><path d="M11 9h5m-5 4h3"/></svg>
+            <span class="nav-label">Journal</span>
+          </button>
+
+          <button
+            id="rail-update-btn"
+            type="button"
+            class="right-rail-btn right-rail-update"
+            data-tooltip="Checking for updates..."
+            title="Checking for updates..."
+            aria-label="RawCharting Updates"
+            disabled
+          >
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path>
+              <path d="M3 3v5h5"></path>
+              <path d="M12 8v7"></path>
+              <path d="m9.5 12.5 2.5 2.5 2.5-2.5"></path>
+              <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"></path>
+            </svg>
+            <span id="update-rail-badge" class="rail-badge update-dot hidden" aria-hidden="true"></span>
+          </button>
+        </nav>
+      <footer id="chart-bottombar" class="chart-bottombar edge" data-edge="bottom" aria-label="Chart Timezone and Live Clock">
+            <div class="bottombar-left">
+              <div id="tz-quick-group" class="tz-quick-group" role="group" aria-label="Quick Timezones"></div>
+              <span class="bottombar-sep" aria-hidden="true"></span>
+              <button
+                id="live-demo-toggle-btn"
+                class="tz-quick-chip live-demo-toggle-btn"
+                type="button"
+                title="Toggle Live Market Demo Trading Account"
+                aria-pressed="false"
+              >
+                <span class="live-demo-dot" aria-hidden="true"></span>
+                <span id="live-demo-toggle-label">Demo Trading</span>
+              </button>
+            </div>
+            <div class="bottombar-right">
+              <button
+                id="tz-picker-btn"
+                class="tz-picker-btn"
+                type="button"
+                title="Change Chart Timezone or Set Custom Time"
+                aria-haspopup="dialog"
+                aria-expanded="false"
+              >
+                <span id="tz-clock-text" class="tz-clock-text">--:--:--</span>
+                <span id="tz-label-text" class="tz-label-text">UTC</span>
+                <span class="tz-caret"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></span>
+              </button>
+            </div>
+          </footer>
+      <div class="topbar edge" data-edge="top" role="toolbar" aria-label="Chart controls">
         <div class="topbar-left">
           <button id="symbol-picker-btn" class="tb-btn symbol-btn" title="Select MT5 Symbol">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6"/></svg>
             <span id="active-symbol-label" class="symbol-name">EURUSD</span>
-            <span class="chevron">▾</span>
+            <span class="chevron"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></span>
           </button>
 
           <div class="divider"></div>
@@ -50,87 +217,51 @@
 
           <div class="chart-style-wrap">
             <button
-              id="chart-style-btn"
+              id="chart-style-btn" aria-label="Chart style"
               class="tb-btn"
               title="Chart Style (Candles, Hollow Candles, Bars, Line, Area, Heikin Ashi...)"
               aria-haspopup="menu"
               aria-expanded="false"
             >
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M7 4v4m0 8v4M5 8h4v8H5zM17 3v3m0 10v5M15 6h4v10h-4z"></path>
-              </svg>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 3v4m0 10v4m11-19v3m0 9v5"/><path d="M4 7h5v10H4Zm11-2h5v9h-5Z"/></svg>
               <span id="chart-style-label">Candles</span>
-              <span class="caret">▾</span>
+              <span class="caret"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></span>
             </button>
           </div>
 
           <button id="indicators-btn" class="tb-btn" title="Indicators (Built-in &amp; Pine Script)">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
-            </svg>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V10m5 10v-5m5 5v-8m5 8V9"/><path d="M3 6l6 4 5-5 5-2"/></svg>
             <span>Indicators</span>
             <span id="indicators-count" class="badge hidden">0</span>
           </button>
 
           <button id="replay-toggle-btn" class="tb-btn" title="Candle Replay">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <polygon points="11 19 2 12 11 5 11 19"></polygon>
-              <polygon points="22 19 13 12 22 5 22 19"></polygon>
-            </svg>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 6 3 12l8 6Z"/><path d="M21 6l-8 6 8 6Z"/></svg>
             <span>Replay</span>
           </button>
 
           <div class="divider"></div>
 
           <button id="undo-drawing-btn" class="tb-btn icon-only" title="Undo Drawing (Ctrl+Z)" aria-label="Undo Drawing" disabled>
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M6.2 9.5 2.7 6l3.5-3.5"></path>
-              <path d="M2.7 6h6.8a3.65 3.65 0 0 1 0 7.3H7.5"></path>
-            </svg>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5 3 11l6 6"/><path d="M4 11h10q7 0 7 8"/></svg>
           </button>
 
           <button id="redo-drawing-btn" class="tb-btn icon-only" title="Redo Drawing (Ctrl+Y)" aria-label="Redo Drawing" disabled>
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M9.8 9.5 13.3 6 9.8 2.5"></path>
-              <path d="M13.3 6H6.5a3.65 3.65 0 0 0 0 7.3h2"></path>
-            </svg>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 5 6 6-6 6"/><path d="M20 11H10q-7 0-7 8"/></svg>
           </button>
 
           <div class="divider"></div>
 
-          <button id="toggle-drawings-btn" class="tb-btn icon-only" title="Hide / Show All Drawings">
-            <svg id="drawings-eye-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
-              <circle cx="12" cy="12" r="3"></circle>
-            </svg>
+          <button id="toggle-drawings-btn" aria-label="Toggle drawing visibility" class="tb-btn icon-only" title="Hide / Show All Drawings">
+            <svg id="drawings-eye-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12Q12-4 22 12 12 28 2 12Z M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0"/><path d="M3 3l18 18"/></svg>
           </button>
 
           <button id="clear-drawings-btn" class="tb-btn icon-only" title="Delete All Drawings &amp; Chart Notes for Current Symbol" aria-label="Delete All Drawings and Chart Notes for Current Symbol">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <polyline points="3 6 5 6 21 6"></polyline>
-              <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path>
-              <path d="M10 11v6"></path>
-              <path d="M14 11v6"></path>
-            </svg>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 8l1 12q0 1 1 1h10q1 0 1-1l1-12M10 10v7m4-7v7"/><path d="M3 5h18M9 5V3h6v2"/></svg>
           </button>
         </div>
 
         <div class="topbar-right">
-          <button
-            id="trade-history-btn"
-            type="button"
-            class="tb-btn trade-history-btn"
-            title="Show MT5 trade history (entry, exit, lots &amp; PnL) on chart"
-            aria-pressed="false"
-          >
-            <svg class="th-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
-              <path d="M3 3v5h5"></path>
-              <path d="M12 7v5l3 2"></path>
-            </svg>
-            <span>Trade History</span>
-            <span id="trade-history-count" class="th-count hidden">0</span>
-          </button>
 
           <button
             id="status-pill"
@@ -142,7 +273,7 @@
           >
             <span class="status-dot"></span>
             <span id="status-text">Connecting...</span>
-            <span class="status-caret">▾</span>
+            <span class="status-caret"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></span>
           </button>
 
           <button id="theme-toggle-btn" class="tb-btn icon-only" title="Toggle Dark / Light Theme">
@@ -161,6 +292,25 @@
               <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
             </svg>
           </button>
+          <button id="workspace-options" aria-label="Customize workspace" class="tb-btn" title="Customize workspace" popovertarget="appearance">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h4m5 0h9M3 17h9m5 0h4"/><path d="M12 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0M17 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0"/></svg>
+            <span>Customize</span>
+          </button>
+          <button
+            id="trade-history-btn"
+            type="button"
+            class="tb-btn trade-history-btn"
+            title="Show MT5 trade history (entry, exit, lots &amp; PnL) on chart"
+            aria-pressed="false"
+          >
+            <svg class="th-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
+              <path d="M3 3v5h5"></path>
+              <path d="M12 7v5l3 2"></path>
+            </svg>
+            <span>Trade History</span>
+            <span id="trade-history-count" class="th-count hidden">0</span>
+          </button>
 
           <button id="chart-settings-btn" class="tb-btn icon-only" title="Chart Settings (Background, Candles, Grid, Scales)">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -168,8 +318,9 @@
               <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
             </svg>
           </button>
+          <button id="focus-view" class="tb-btn icon-only" title="Focus chart" aria-pressed="false"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/><path d="M9 4v5H4m11-5v5h5m0 6h-5v5M4 15h5v5"/></svg></button>
         </div>
-      </header>
+      </div>
 
       <!-- Main Workspace -->
       <main class="workspace">
@@ -208,17 +359,14 @@
 
             <!-- TradingView-style Bottom-Center Chart Nav & Reset View Bar -->
             <div id="chart-nav-bar" class="chart-nav-bar" role="toolbar" aria-label="Chart navigation">
-              <button id="nav-zoom-out-btn" class="nav-btn" title="Zoom Out (-)">−</button>
-              <button id="nav-zoom-in-btn" class="nav-btn" title="Zoom In (+)">+</button>
+              <button id="nav-zoom-out-btn" class="nav-btn" title="Zoom Out (-)"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16"/></svg></button>
+              <button id="nav-zoom-in-btn" class="nav-btn" title="Zoom In (+)"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-8-8v16"/></svg></button>
               <span class="nav-sep"></span>
-              <button id="nav-pan-left-btn" class="nav-btn" title="Scroll Left">&lsaquo;</button>
-              <button id="nav-pan-right-btn" class="nav-btn" title="Scroll Right">&rsaquo;</button>
+              <button id="nav-pan-left-btn" class="nav-btn" title="Scroll Left"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg></button>
+              <button id="nav-pan-right-btn" class="nav-btn" title="Scroll Right"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></button>
               <span class="nav-sep"></span>
               <button id="nav-reset-view-btn" class="nav-btn" title="Reset chart view (Alt+R)">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
-                  <polyline points="3 3 3 8 8 8"></polyline>
-                </svg>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5v6h6M3 11a9 9 0 1 1 2 7"/></svg>
               </button>
             </div>
 
@@ -684,7 +832,7 @@
             </div>
 
             <!-- Floating Movable & Resizable Notes Toolbox -->
-            <section id="notes-panel" class="notes-panel notes-toolbox hidden" role="dialog" aria-label="Notes Toolbox">
+            <section id="notes-panel" class="notes-panel notes-toolbox floating-toolbox hidden" role="dialog" aria-label="Notes Toolbox">
               <div id="notes-drag-header" class="notes-header" title="Drag to move · Double-click to reset position">
                 <div class="notes-title-wrap">
                   <span class="rp-drag-handle notes-drag-grip" aria-hidden="true">
@@ -710,7 +858,7 @@
                   <button id="notes-list-toggle-btn" type="button" class="ai-hdr-btn" title="Show or hide saved notes list" aria-expanded="true">List ▾</button>
                   <button id="notes-new-btn" type="button" class="ai-hdr-btn notes-new-hdr-btn" title="New Note">+ New</button>
                   <button id="notes-collapse-btn" type="button" class="ai-hdr-btn" title="Collapse or expand toolbox" aria-expanded="true">−</button>
-                  <button id="notes-close-btn" type="button" class="ai-hdr-btn" title="Close Notes Toolbox">×</button>
+                  <button id="notes-close-btn" type="button" class="ai-hdr-btn" title="Close Notes Toolbox"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5l14 14M5 19 19 5"/></svg></button>
                 </div>
               </div>
 
@@ -867,6 +1015,231 @@
               <div class="notes-resize-handle notes-resize-se" data-resize="se" data-no-drag="true" title="Drag to resize · Double-click to reset"></div>
             </section>
 
+            <!-- Floating Movable & Resizable Trade Journal Toolbox -->
+            <section id="journal-panel" class="notes-panel notes-toolbox journal-panel floating-toolbox hidden" role="dialog" aria-label="Trade Journal Toolbox">
+              <div id="journal-drag-header" class="notes-header" title="Drag to move · Double-click to reset position">
+                <div class="notes-title-wrap">
+                  <span class="rp-drag-handle notes-drag-grip" aria-hidden="true">
+                    <svg width="10" height="14" viewBox="0 0 10 14" fill="currentColor">
+                      <circle cx="2.5" cy="2.5" r="1.2"></circle>
+                      <circle cx="7.5" cy="2.5" r="1.2"></circle>
+                      <circle cx="2.5" cy="7" r="1.2"></circle>
+                      <circle cx="7.5" cy="7" r="1.2"></circle>
+                      <circle cx="2.5" cy="11.5" r="1.2"></circle>
+                      <circle cx="7.5" cy="11.5" r="1.2"></circle>
+                    </svg>
+                  </span>
+                  <svg class="notes-hdr-icon journal-hdr-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"></path>
+                    <path d="M8 7h8"></path>
+                    <path d="M8 11h6"></path>
+                  </svg>
+                  <span class="notes-title">Trade Journal</span>
+                  <span id="journal-count-badge" class="notes-count-badge">0</span>
+                </div>
+                <div class="notes-header-actions">
+                  <button id="journal-fullscreen-btn" type="button" class="ai-hdr-btn journal-fullscreen-btn" title="Open full Trade Journal in new tab" aria-label="Open full Trade Journal in new tab">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M15 3h6v6"></path>
+                      <path d="M10 14 21 3"></path>
+                      <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
+                    </svg>
+                    <span>Full</span>
+                  </button>
+                  <button id="journal-collapse-btn" type="button" class="ai-hdr-btn" title="Collapse or expand Trade Journal" aria-expanded="true">−</button>
+                  <button id="journal-close-btn" type="button" class="ai-hdr-btn" title="Close Trade Journal"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5l14 14M5 19 19 5"/></svg></button>
+                </div>
+              </div>
+
+              <div id="journal-body" class="notes-toolbox-body">
+                <!-- Account & Date Range Bar (Auto-Synced with Active MT5 Account) -->
+                <div id="journal-sync-bar" class="journal-sync-bar" data-no-drag="true">
+                  <div class="journal-book-row">
+                    <label class="journal-book-select-wrap" title="Switch active Trade Journal">
+                      <span class="journal-book-lbl">Journal</span>
+                      <select id="journal-book-select" class="journal-book-select" aria-label="Select Trade Journal"></select>
+                    </label>
+                    <div class="journal-book-actions">
+                      <button id="journal-book-new-btn" type="button" class="journal-book-btn primary" title="Create a new Trade Journal">+ Journal</button>
+                      <button id="journal-book-rename-btn" type="button" class="journal-book-btn" title="Rename current journal" aria-label="Rename journal"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 16 13-13 4 4-13 13-5 1Z M14 6l4 4"/></svg></button>
+                      <button id="journal-book-delete-btn" type="button" class="journal-book-btn danger" title="Delete current journal" aria-label="Delete journal">
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <polyline points="3 6 5 6 21 6"></polyline>
+                          <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path>
+                          <path d="M10 11v6"></path>
+                          <path d="M14 11v6"></path>
+                          <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path>
+                        </svg>
+                      </button>
+                    </div>
+                  </div>
+                  <div id="journal-book-inline" class="journal-book-inline hidden" role="region" aria-label="Manage Trade Journal">
+                    <input id="journal-book-name-input" type="text" class="journal-book-input" maxlength="60" placeholder="Journal name..." autocomplete="off" />
+                    <span id="journal-book-confirm-text" class="journal-book-confirm-text hidden"></span>
+                    <div class="journal-book-inline-actions">
+                      <button id="journal-book-confirm-btn" type="button" class="notes-action-btn primary">Create</button>
+                      <button id="journal-book-cancel-btn" type="button" class="notes-action-btn">Cancel</button>
+                    </div>
+                  </div>
+                  <div class="journal-sync-top">
+                    <span id="journal-account-badge" class="journal-account-badge" title="Active MT5 Account">No MT5 Account</span>
+                    <div class="journal-sync-top-actions">
+                      <button id="journal-export-csv-btn" type="button" class="journal-sync-btn" title="Export all trade data for selected duration as CSV">CSV ↓</button>
+                      <button id="journal-sync-btn" type="button" class="journal-sync-btn" title="Sync MT5 trades for this account &amp; date range">
+                        <span class="journal-sync-spin" aria-hidden="true">↻</span>
+                        <span id="journal-sync-label">Sync</span>
+                      </button>
+                    </div>
+                  </div>
+                  <div id="journal-date-row" class="journal-date-row">
+                    <label class="journal-date-ctl" title="Starting day (remembered per account)">
+                      <span>From</span>
+                      <input id="journal-start-date" type="date" aria-label="Journal start date" />
+                    </label>
+                    <div id="journal-tz-wrap" class="jp-tz-ctl journal-tz-ctl"></div>
+                    <button id="journal-start-entry-btn" type="button" class="journal-end-present-btn journal-entry-trigger-btn" title="Select starting entry within the starting day">Entry: All day ▾</button>
+                    <div class="journal-date-ctl">
+                      <span>To</span>
+                      <button id="journal-end-present-btn" type="button" class="journal-end-present-btn active" title="Toggle between Present (live) and custom end date">Present</button>
+                      <input id="journal-end-date" type="date" class="hidden" aria-label="Journal end date" />
+                    </div>
+                  </div>
+                  <div id="journal-day-picker" class="journal-day-picker hidden" role="region" aria-label="Select starting entry in day">
+                    <div class="journal-day-picker-hdr">
+                      <span id="journal-day-picker-title">Entries on selected day</span>
+                      <div class="journal-day-picker-actions">
+                        <button id="journal-day-picker-refresh" type="button" class="ai-hdr-btn" title="Reload entries for this day">↻</button>
+                        <button id="journal-day-picker-close" type="button" class="ai-hdr-btn" title="Close">×</button>
+                      </div>
+                    </div>
+                    <div id="journal-day-picker-list" class="journal-day-picker-list"></div>
+                  </div>
+                </div>
+
+                <!-- First-Open Starting Date Setup Prompt -->
+                <div id="journal-setup-card" class="journal-setup-card hidden" data-no-drag="true" role="region" aria-label="Choose Trade History Starting Date">
+                  <div class="journal-setup-title" id="journal-setup-title">Sync Account Trade History</div>
+                  <div class="journal-setup-sub">Pick a starting day and starting entry within that day. Saved per account.</div>
+                  <div class="journal-setup-dates">
+                    <label class="journal-field">
+                      <span>Start Day</span>
+                      <input id="journal-setup-start" type="date" />
+                    </label>
+                    <div class="journal-field">
+                      <span>End Date</span>
+                      <div class="journal-setup-end-wrap">
+                        <button id="journal-setup-present-btn" type="button" class="journal-end-present-btn active">Present</button>
+                        <input id="journal-setup-end" type="date" class="hidden" />
+                      </div>
+                    </div>
+                  </div>
+                  <div class="journal-setup-entry-wrap">
+                    <div class="journal-day-picker-hdr">
+                      <span id="journal-setup-day-title">Starting Entry on Day</span>
+                      <button id="journal-setup-day-refresh" type="button" class="ai-hdr-btn" title="Reload entries for this starting day">↻</button>
+                    </div>
+                    <div id="journal-setup-day-list" class="journal-day-picker-list"></div>
+                  </div>
+                  <div class="journal-setup-actions">
+                    <button id="journal-setup-confirm-btn" type="button" class="notes-action-btn primary is-dirty">Start Syncing</button>
+                    <button id="journal-setup-skip-btn" type="button" class="notes-action-btn">Skip for now</button>
+                  </div>
+                </div>
+
+                <!-- Read-Only Analytics, Calendar & Recent Trades Dashboard -->
+                <div id="journal-panel-dashboard" class="journal-panel-dashboard" data-no-drag="true">
+                  <!-- Performance KPI Summary -->
+                  <div id="journal-panel-stats-grid" class="journal-panel-kpis" aria-label="Performance Statistics"></div>
+
+                  <!-- Trader Performance Score -->
+                  <section id="journal-panel-score" class="jp-card journal-panel-card" aria-label="Trader Performance Score"></section>
+
+                  <!-- Equity / Balance / TWR Curve -->
+                  <section class="jp-card journal-panel-card" aria-label="Equity Curve Chart">
+                    <div class="jp-card-hdr journal-panel-card-hdr">
+                      <div>
+                        <h3 id="journal-panel-equity-title" class="jp-card-title">Cumulative Net P&amp;L</h3>
+                        <p id="journal-panel-equity-sub" class="jp-card-sub">Closed trades in chronological order</p>
+                      </div>
+                      <div class="journal-panel-equity-ctl">
+                        <div id="journal-panel-equity-modes" class="jp-scope-toggle" role="group" aria-label="Curve display mode">
+                          <button type="button" class="jp-scope-btn active" data-curve-mode="pnl">P&amp;L</button>
+                          <button type="button" class="jp-scope-btn" data-curve-mode="balance">Bal</button>
+                          <button type="button" class="jp-scope-btn" data-curve-mode="twr">TWR%</button>
+                        </div>
+                        <span id="journal-panel-equity-total" class="jp-equity-total">$0.00</span>
+                      </div>
+                    </div>
+                    <div id="journal-panel-equity-chart" class="jp-equity-chart journal-panel-chart"></div>
+                  </section>
+
+                  <!-- Daily Net P&L Bars -->
+                  <section class="jp-card journal-panel-card" aria-label="Daily Net PnL Chart">
+                    <div class="jp-card-hdr journal-panel-card-hdr">
+                      <div>
+                        <h3 class="jp-card-title">Daily Net P&amp;L</h3>
+                        <p id="journal-panel-daily-sub" class="jp-card-sub">Daily realized net P&amp;L</p>
+                      </div>
+                    </div>
+                    <div id="journal-panel-daily-chart" class="jp-equity-chart journal-panel-chart"></div>
+                  </section>
+
+                  <!-- Trading Calendar -->
+                  <section class="jp-card journal-panel-card" aria-label="Trading Calendar">
+                    <div class="jp-card-hdr journal-panel-card-hdr">
+                      <div>
+                        <h3 class="jp-card-title">Trading Calendar</h3>
+                        <p id="journal-panel-cal-summary" class="jp-card-sub">Daily &amp; weekly P&amp;L</p>
+                      </div>
+                      <div class="jp-cal-nav">
+                        <button id="journal-panel-cal-prev" type="button" class="notes-action-btn" aria-label="Previous month">‹</button>
+                        <span id="journal-panel-cal-month-label" class="jp-cal-month-label">Month</span>
+                        <button id="journal-panel-cal-next" type="button" class="notes-action-btn" aria-label="Next month">›</button>
+                        <button id="journal-panel-cal-today" type="button" class="notes-action-btn">Today</button>
+                      </div>
+                    </div>
+                    <div id="journal-panel-cal-grid" class="jp-calendar-grid jp-calendar-grid-8 journal-panel-cal-grid"></div>
+                    <div id="journal-panel-cal-detail" class="jp-cal-day-detail hidden"></div>
+                  </section>
+
+                  <!-- Past 10 Latest Trades -->
+                  <section class="jp-card journal-panel-card" aria-label="Past 10 Latest Trades">
+                    <div class="jp-card-hdr journal-panel-card-hdr journal-panel-recent-hdr">
+                      <div>
+                        <h3 class="jp-card-title">Past 10 Latest Trades</h3>
+                        <p id="journal-panel-recent-sub" class="jp-card-sub">Click any trade to view details in full journal</p>
+                      </div>
+                      <button id="journal-panel-all-trades-btn" type="button" class="notes-action-btn">All in Full ↗</button>
+                    </div>
+                    <div id="journal-panel-recent-list" class="journal-panel-recent-list" role="list" aria-label="Latest 10 trades"></div>
+                  </section>
+
+                  <!-- Long vs Short -->
+                  <section id="journal-panel-longshort" class="jp-card journal-panel-card" aria-label="Long vs Short Performance"></section>
+
+                  <!-- Hourly Performance -->
+                  <section class="jp-card journal-panel-card" aria-label="Performance by Hour">
+                    <div class="jp-card-hdr journal-panel-card-hdr">
+                      <div>
+                        <h3 class="jp-card-title">Performance by Hour</h3>
+                        <p class="jp-card-sub">Net P&amp;L across trade open hours</p>
+                      </div>
+                    </div>
+                    <div id="journal-panel-hourly" class="jp-hourly-chart"></div>
+                  </section>
+
+                  <!-- Performance Breakdowns -->
+                  <div id="journal-panel-breakdowns" class="journal-panel-breakdowns" aria-label="Performance Breakdowns"></div>
+                </div>
+              </div>
+
+              <div class="notes-resize-handle notes-resize-w" data-resize="w" data-no-drag="true" title="Drag to resize · Double-click to reset"></div>
+              <div class="notes-resize-handle notes-resize-e" data-resize="e" data-no-drag="true" title="Drag to resize · Double-click to reset"></div>
+              <div class="notes-resize-handle notes-resize-s" data-resize="s" data-no-drag="true" title="Drag to resize · Double-click to reset"></div>
+              <div class="notes-resize-handle notes-resize-sw" data-resize="sw" data-no-drag="true" title="Drag to resize · Double-click to reset"></div>
+              <div class="notes-resize-handle notes-resize-se" data-resize="se" data-no-drag="true" title="Drag to resize · Double-click to reset"></div>
+            </section>
+
             <!-- Drag-and-drop note overlay indicator -->
             <div id="chart-note-drop-hint" class="chart-note-drop-hint hidden" aria-hidden="true">
               Release to drop note on chart
@@ -876,53 +1249,17 @@
             <div id="app-toast" class="app-toast hidden" role="status" aria-live="polite"></div>
           </div>
 
-          <!-- TradingView / Vela Style Bottom Bar (Live Clock & Custom Timezone Picker) -->
-          <footer id="chart-bottombar" class="chart-bottombar" aria-label="Chart Timezone and Live Clock">
-            <div class="bottombar-left">
-              <div id="tz-quick-group" class="tz-quick-group" role="group" aria-label="Quick Timezones"></div>
-              <span class="bottombar-sep" aria-hidden="true"></span>
-              <button
-                id="live-demo-toggle-btn"
-                class="tz-quick-chip live-demo-toggle-btn"
-                type="button"
-                title="Toggle Live Market Demo Trading Account"
-                aria-pressed="false"
-              >
-                <span class="live-demo-dot" aria-hidden="true"></span>
-                <span id="live-demo-toggle-label">Demo Trading</span>
-              </button>
-            </div>
-            <div class="bottombar-right">
-              <button
-                id="tz-picker-btn"
-                class="tz-picker-btn"
-                type="button"
-                title="Change Chart Timezone or Set Custom Time"
-                aria-haspopup="dialog"
-                aria-expanded="false"
-              >
-                <span id="tz-clock-text" class="tz-clock-text">--:--:--</span>
-                <span id="tz-label-text" class="tz-label-text">UTC</span>
-                <span class="tz-caret">▾</span>
-              </button>
-            </div>
-          </footer>
         </div>
 
+        <div id="drawer-resize" tabindex="0" title="Drag to resize · Double-click to reset" role="separator" aria-label="Resize open panel"></div>
         <!-- Collapsible Right Watchlist Panel -->
         <aside id="watchlist-panel" class="watchlist-panel">
-          <div id="wl-resizer" class="wl-resizer" title="Drag to resize · Double-click to reset width" aria-hidden="true"></div>
           <div class="wl-header">
             <span class="wl-title">Watchlist</span>
             <div class="wl-header-actions">
-              <button id="wl-add-btn" type="button" class="wl-icon-btn" title="Add Symbol to Watchlist">+</button>
+              <button id="wl-add-btn" type="button" class="wl-icon-btn" title="Add Symbol to Watchlist"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16M12 4v16"/></svg></button>
               <button id="wl-add-section-btn" type="button" class="wl-icon-btn" title="Add Section">
-                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round">
-                  <path d="M2.5 4.2h11"></path>
-                  <path d="M2.5 8.2h5.2"></path>
-                  <path d="M2.5 12.2h5.2"></path>
-                  <path d="M11.6 7.8v5M9.1 10.3h5"></path>
-                </svg>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18M3 11h8M3 17h6"/><path d="M17 12v8m-4-4h8"/></svg>
               </button>
               <button
                 id="wl-cols-btn"
@@ -932,11 +1269,7 @@
                 aria-haspopup="menu"
                 aria-expanded="false"
               >
-                <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
-                  <circle cx="3.2" cy="8" r="1.25"></circle>
-                  <circle cx="8" cy="8" r="1.25"></circle>
-                  <circle cx="12.8" cy="8" r="1.25"></circle>
-                </svg>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v14H4zM10 5v14m5-14v14"/></svg>
               </button>
             </div>
           </div>
@@ -972,8 +1305,8 @@
             </div>
             <div class="news-header-actions">
               <button id="news-sources-btn" class="ai-hdr-btn" title="Manage News Sources (Economies.com, FXStreet, Custom)">Sources</button>
-              <button id="news-refresh-btn" class="ai-hdr-btn" title="Refresh Live News &amp; Analysis">↻</button>
-              <button id="news-close-btn" class="ai-hdr-btn" title="Close News Panel">×</button>
+              <button id="news-refresh-btn" class="ai-hdr-btn" title="Refresh Live News &amp; Analysis"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4v6h6M21 20v-6h-6M3 10a9 9 0 0 1 16-4M21 14a9 9 0 0 1-16 4"/></svg></button>
+              <button id="news-close-btn" class="ai-hdr-btn" title="Close News Panel"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5l14 14M5 19 19 5"/></svg></button>
             </div>
           </div>
 
@@ -1019,48 +1352,63 @@
           <div id="news-list" class="news-list"></div>
         </aside>
 
-        <!-- Collapsible Gemini AI Copilot Panel -->
+        <!-- Collapsible AI Panel -->
         <aside id="ai-panel" class="ai-panel hidden">
           <div class="ai-header">
             <div class="ai-title-wrap">
               <svg class="ai-sparkle" width="15" height="15" viewBox="0 0 24 24" fill="currentColor">
                 <path d="M12 2c.7 5.2 4.8 9.3 10 10-5.2.7-9.3 4.8-10 10-.7-5.2-4.8-9.3-10-10 5.2-.7 9.3-4.8 10-10Z"></path>
               </svg>
-              <span class="ai-title">Gemini</span>
+              <span class="ai-title">AI</span>
             </div>
             <div class="ai-header-actions">
               <button id="ai-skills-btn" class="ai-hdr-btn" title="Manage Saved Skills">Skills</button>
-              <button id="ai-key-toggle-btn" class="ai-hdr-btn" title="API Key Settings">Key</button>
-              <button id="ai-new-chat-btn" class="ai-hdr-btn" title="New Conversation">↺</button>
-              <button id="ai-close-btn" class="ai-hdr-btn" title="Close Gemini Panel">×</button>
+              <button id="ai-key-toggle-btn" class="ai-hdr-btn" title="Configure AI provider and API key">Settings</button>
+              <button id="ai-new-chat-btn" class="ai-hdr-btn" title="New Conversation"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16M12 4v16"/></svg></button>
+              <button id="ai-close-btn" class="ai-hdr-btn" title="Close AI Panel"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5l14 14M5 19 19 5"/></svg></button>
             </div>
           </div>
 
-          <div class="ai-controls-bar">
-            <select id="ai-model-select" class="ai-select" title="Select Gemini Model"></select>
-            <select id="ai-thinking-select" class="ai-select ai-thinking-select" title="Thinking Level">
-              <option value="XHIGH" selected>XHigh</option>
-              <option value="HIGH">High</option>
-              <option value="MEDIUM">Medium</option>
-              <option value="LOW">Low</option>
-            </select>
-          </div>
-
-          <div id="ai-custom-model-row" class="ai-custom-model-row hidden">
-            <input id="ai-custom-model-input" type="text" placeholder="Enter custom Gemini model ID..." autocomplete="off" />
-            <button id="ai-custom-model-save" class="sm-btn">Use</button>
-          </div>
-
-          <div id="ai-key-box" class="ai-key-box hidden">
+          <button id="ai-connection" type="button" aria-controls="ai-key-box" aria-expanded="false">
+            <span id="ai-provider-name">AI provider</span>
+            <strong id="ai-current-model">Configure model</strong>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+          <form id="ai-key-box" class="ai-key-box hidden" autocomplete="off">
+            <label>Provider
+              <select id="ai-provider" class="ai-select">
+                <option value="google">Google</option>
+                <option value="openai">OpenAI</option>
+                <option value="anthropic">Anthropic</option>
+                <option value="custom">OpenAI-compatible</option>
+              </select>
+            </label>
+            <label class="hidden" id="ai-endpoint-row">Base URL or Chat Completions endpoint
+              <input id="ai-endpoint" type="url" list="ai-endpoints" placeholder="https://your-provider.example/v1" />
+              <datalist id="ai-endpoints"></datalist>
+            </label>
+            <label>Model ID
+              <input id="ai-model-input" list="ai-models" required placeholder="Exact model ID from your provider" />
+              <datalist id="ai-models"></datalist>
+            </label>
+            <label id="ai-thinking-row">Thinking level
+              <select id="ai-thinking-select" class="ai-select">
+                <option value="XHIGH">XHigh</option><option value="HIGH">High</option>
+                <option value="MEDIUM">Medium</option><option value="LOW">Low</option>
+              </select>
+            </label>
+            <label class="ai-tool-option"><input id="ai-tools" type="checkbox" checked /> Allow chart tools</label>
+            <label>API key
+              <input id="ai-key-input" type="password" autocomplete="new-password" placeholder="Paste API key" />
+            </label>
             <div class="ai-key-top">
-              <span id="ai-key-status" class="ai-key-status">API key required</span>
-              <button id="ai-key-clear-btn" class="ind-mini-btn danger hidden">Clear</button>
+              <span id="ai-key-status" class="ai-key-status" aria-live="polite"></span>
+              <button id="ai-key-clear-btn" type="button" class="ind-mini-btn danger hidden">Remove key</button>
             </div>
-            <div class="ai-key-row">
-              <input id="ai-key-input" type="password" placeholder="Paste Google AI Studio API key..." autocomplete="off" />
-              <button id="ai-key-save-btn" class="tb-btn primary">Save</button>
-            </div>
-          </div>
+            <small>Keys are stored locally in plain text. Your provider receives chart context, enabled skills and attached images when you send a message.</small>
+            <div id="ai-settings-error" role="alert"></div>
+            <button id="ai-key-save-btn" class="tb-btn primary" type="submit">Save connection</button>
+          </form>
 
           <div id="ai-skills-strip" class="ai-skills-strip"></div>
 
@@ -1075,8 +1423,8 @@
           <div class="ai-composer">
             <div class="ai-composer-tools">
               <div class="ai-composer-left">
-                <button id="ai-snapshot-btn" class="sm-btn" title="Capture live chart snapshot for visual analysis">📷 Snapshot</button>
-                <button id="ai-news-btn" class="sm-btn" title="Fetch &amp; analyze latest news/analysis and charts for the active pair">📰 News &amp; Analysis</button>
+                <button id="ai-snapshot-btn" class="sm-btn" title="Capture live chart snapshot for visual analysis"><svg width="15" height="15" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 7h5l2-3h4l2 3h5v13H3zM16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0"/></svg> Snapshot</button>
+                <button id="ai-news-btn" class="sm-btn" title="Fetch &amp; analyze latest news/analysis and charts for the active pair"><svg width="15" height="15" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 4h16v16H4zM8 9h8m-8 4h8m-8 4h4"/></svg> News &amp; Analysis</button>
               </div>
               <span id="ai-busy-label" class="ai-busy-label hidden">Thinking...</span>
             </div>
@@ -1084,102 +1432,15 @@
               <textarea
                 id="ai-prompt-input"
                 rows="2"
-                placeholder="Ask Gemini to analyze chart, draw levels, switch symbol/TF, write Pine, or @Skill..."
+                placeholder="Ask AI about the chart or mention @skill…"
               ></textarea>
               <button id="ai-send-btn" class="tb-btn primary ai-send-btn">Send</button>
             </div>
           </div>
         </aside>
 
-        <!-- TradingView-Style Right Icon Dock Rail -->
-        <nav id="right-dock-rail" class="right-rail" aria-label="Right Sidebar Panels">
-          <button
-            id="rail-watchlist-btn"
-            type="button"
-            class="right-rail-btn active"
-            data-panel="watchlist"
-            data-tooltip="Watchlist"
-            title="Watchlist"
-            aria-label="Watchlist"
-            aria-pressed="true"
-          >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M5 4.5A1.5 1.5 0 0 1 6.5 3h11A1.5 1.5 0 0 1 19 4.5v16l-7-3.8-7 3.8v-16Z"></path>
-              <path d="M9 8.5h6"></path>
-              <path d="M9 12h4"></path>
-            </svg>
-          </button>
 
-          <button
-            id="rail-news-btn"
-            type="button"
-            class="right-rail-btn"
-            data-panel="news"
-            data-tooltip="News &amp; Analysis"
-            title="News &amp; Analysis"
-            aria-label="News and Analysis"
-            aria-pressed="false"
-          >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M4 11a9 9 0 0 1 9 9"></path>
-              <path d="M4 4a16 16 0 0 1 16 16"></path>
-              <circle cx="5" cy="19" r="1.3" fill="currentColor"></circle>
-            </svg>
-            <span id="news-count-badge" class="rail-badge hidden">0</span>
-          </button>
 
-          <button
-            id="rail-gemini-btn"
-            type="button"
-            class="right-rail-btn right-rail-gemini"
-            data-panel="gemini"
-            data-tooltip="Gemini Copilot"
-            title="Gemini AI Copilot"
-            aria-label="Gemini AI Copilot"
-            aria-pressed="false"
-          >
-            <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-              <path d="M12 2c.7 5.2 4.8 9.3 10 10-5.2.7-9.3 4.8-10 10-.7-5.2-4.8-9.3-10-10 5.2-.7 9.3-4.8 10-10Z"></path>
-            </svg>
-          </button>
-
-          <button
-            id="rail-notes-btn"
-            type="button"
-            class="right-rail-btn right-rail-notes"
-            data-panel="notes"
-            data-tooltip="Notes"
-            title="Notes"
-            aria-label="Notes"
-            aria-pressed="false"
-          >
-            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M15.5 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L15.5 3Z"></path>
-              <path d="M14 3v5h5"></path>
-              <path d="M8 13h8"></path>
-              <path d="M8 17h5"></path>
-            </svg>
-          </button>
-
-          <button
-            id="rail-update-btn"
-            type="button"
-            class="right-rail-btn right-rail-update"
-            data-tooltip="Checking for updates..."
-            title="Checking for updates..."
-            aria-label="RawCharting Updates"
-            disabled
-          >
-            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path>
-              <path d="M3 3v5h5"></path>
-              <path d="M12 8v7"></path>
-              <path d="m9.5 12.5 2.5 2.5 2.5-2.5"></path>
-              <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"></path>
-            </svg>
-            <span id="update-rail-badge" class="rail-badge update-dot hidden" aria-hidden="true"></span>
-          </button>
-        </nav>
       </main>
     </div>
 
@@ -1302,11 +1563,13 @@
       </div>
     </div>
 
-    <!-- Gemini Skills Modal -->
+    <!-- AI Skills Modal -->
     <div id="skills-modal" class="modal-backdrop hidden">
       <div class="modal indicators-modal skills-modal">
         <div class="modal-header">
-          <span>Gemini Skills (Saved Trading Prompts / Playbooks)</span>
+          <span>AI skills</span>
+          <button id="skill-import-btn" type="button" class="tb-btn">Import SKILL.md</button>
+          <input id="skill-file" type="file" accept=".md,text/markdown" hidden />
           <button id="skills-modal-close" class="modal-close">✕</button>
         </div>
         <div class="ind-body">
@@ -1327,15 +1590,16 @@
               <input id="skill-desc-input" type="text" placeholder="e.g. Checklist for HTF bias and SNR entry zones" />
             </div>
             <div class="ind-form-row flex-1">
-              <label for="skill-instructions-input">Skill Instructions (paste your Gemini Skill or SKILL.md rules)</label>
+              <label for="skill-instructions-input">Markdown instructions</label>
               <textarea
                 id="skill-instructions-input"
                 spellcheck="false"
                 placeholder="Describe rules, confirmation steps, drawing colors, risk/structure criteria..."
               ></textarea>
             </div>
-            <div id="skill-error-box" class="ind-error-box hidden"></div>
+            <div id="skill-error-box" role="alert" class="ind-error-box hidden"></div>
             <div class="ind-actions">
+              <span id="skill-feedback" role="status"></span>
               <button id="skill-save-btn" class="tb-btn primary">Save &amp; Enable Skill</button>
             </div>
           </div>
@@ -1357,7 +1621,7 @@
         <div id="news-article-body" class="news-article-body"></div>
         <div class="news-article-footer">
           <button id="news-art-ask-gemini" type="button" class="tb-btn gemini-btn">
-            <span>✨ Ask Gemini About This</span>
+            <span>Ask AI About This</span>
           </button>
           <a id="news-art-external-link" class="tb-btn primary" href="#" target="_blank" rel="noopener noreferrer">
             Open Original ↗

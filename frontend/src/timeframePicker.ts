@@ -1,3 +1,4 @@
+import { placeMenu } from './panels';
 import { showAppToast } from './buttonFeedback';
 
 export type TimeframeUnit = 's' | 'm' | 'h' | 'D' | 'W' | 'M';
@@ -672,7 +673,7 @@ export function createTimeframePicker(deps: TimeframePickerDeps): TimeframePicke
     moreBtn.title = 'All MT5 & custom timeframes · Customize toolbar';
     moreBtn.setAttribute('aria-haspopup', 'dialog');
     moreBtn.setAttribute('aria-expanded', String(isPopoverOpen));
-    moreBtn.innerHTML = `<span class="tf-more-caret">▾</span>`;
+    moreBtn.innerHTML = `<span class="tf-more-caret"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></span>`;
     moreBtn.addEventListener('click', (ev) => {
       ev.stopPropagation();
       closeContextMenu();
@@ -912,12 +913,12 @@ export function createTimeframePicker(deps: TimeframePickerDeps): TimeframePicke
     const anchor = moreBtnEl ?? deps.groupEl;
     const rect = anchor.getBoundingClientRect();
     const popW = Math.min(372, window.innerWidth - 16);
-    const maxH = Math.min(540, window.innerHeight - rect.bottom - 16);
+    const maxH = Math.min(540, window.innerHeight - 24);
     popover.style.width = `${popW}px`;
     popover.style.maxHeight = `${Math.max(260, maxH)}px`;
     const left = Math.max(8, Math.min(deps.groupEl.getBoundingClientRect().left, window.innerWidth - popW - 8));
     popover.style.left = `${left}px`;
-    popover.style.top = `${rect.bottom + 6}px`;
+    placeMenu(popover, rect);
   }
 
   function openPopover() {

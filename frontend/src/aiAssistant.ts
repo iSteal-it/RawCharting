@@ -265,13 +265,18 @@ export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
     skillsBtn: byId<HTMLButtonElement>('ai-skills-btn'),
     keyToggleBtn: byId<HTMLButtonElement>('ai-key-toggle-btn'),
 
-    modelSelect: byId<HTMLSelectElement>('ai-model-select'),
+    connection: byId<HTMLButtonElement>('ai-connection'),
+    providerName: byId<HTMLElement>('ai-provider-name'),
+    modelName: byId<HTMLElement>('ai-current-model'),
+    provider: byId<HTMLSelectElement>('ai-provider'),
+    endpoint: byId<HTMLInputElement>('ai-endpoint'),
+    endpoints: byId<HTMLDataListElement>('ai-endpoints'),
+    model: byId<HTMLInputElement>('ai-model-input'),
+    models: byId<HTMLDataListElement>('ai-models'),
+    tools: byId<HTMLInputElement>('ai-tools'),
     thinkingSelect: byId<HTMLSelectElement>('ai-thinking-select'),
-    customModelRow: byId<HTMLDivElement>('ai-custom-model-row'),
-    customModelInput: byId<HTMLInputElement>('ai-custom-model-input'),
-    customModelSaveBtn: byId<HTMLButtonElement>('ai-custom-model-save'),
-
-    keyBox: byId<HTMLDivElement>('ai-key-box'),
+    keyBox: byId<HTMLFormElement>('ai-key-box'),
+    settingsError: byId<HTMLElement>('ai-settings-error'),
     keyStatus: byId<HTMLSpanElement>('ai-key-status'),
     keyInput: byId<HTMLInputElement>('ai-key-input'),
     keySaveBtn: byId<HTMLButtonElement>('ai-key-save-btn'),
@@ -326,24 +331,13 @@ export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
           }
         })
         .catch(() => {
-          hydrated = true;
+          ui.modelName.textContent = 'Settings unavailable · Retry';
         })
         .finally(() => {
           hydratePromise = null;
         });
     }
     return hydratePromise;
-  }
-
-  function selectedModelId(): string {
-    if (ui.modelSelect.value === '__custom__') {
-      return ui.customModelInput.value.trim() || 'gemini-4-hydrogen';
-    }
-    return ui.modelSelect.value || 'gemini-4-hydrogen';
-  }
-
-  function selectedThinkingLevel(): string {
-    return ui.thinkingSelect.value || 'XHIGH';
   }
 
   function setPanelOpen(open: boolean, persist = true): void {
@@ -358,45 +352,59 @@ export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
     requestAnimationFrame(() => deps.chart.resize());
   }
 
-  function syncSettingsUI(): void {
+  function showConnection(open: boolean) {
+    ui.keyBox.classList.toggle('hidden', !open);
+    ui.connection.setAttribute('aria-label', open ? 'Close AI settings' : 'Configure AI provider');
+    ui.keyToggleBtn.classList.toggle('active', open);
+    ui.connection.setAttribute('aria-expanded', String(open));
+    if (!open) ui.keyInput.value = '';
+  }
+
+  function selectedConnection() {
+    const url = ui.endpoint.value.trim().replace(/\/+$/, '');
+    return ui.provider.value === 'custom'
+      ? 'custom|' + (url.endsWith('/chat/completions') ? url : url + '/chat/completions')
+      : ui.provider.value;
+  }
+
+  function loadProfile() {
     if (!settings) return;
-
-    // Populate model selector
-    ui.modelSelect.innerHTML = '';
-    const presetIds = new Set<string>();
-    for (const m of settings.available_models) {
-      presetIds.add(m.id);
-      const opt = document.createElement('option');
-      opt.value = m.id;
-      opt.textContent = `${m.label} (${m.tier})`;
-      ui.modelSelect.appendChild(opt);
+    const custom = ui.provider.value === 'custom';
+    const google = ui.provider.value === 'google';
+    const profile = settings.profiles[selectedConnection()];
+    ui.endpoint.disabled = !custom;
+    ui.endpoint.required = custom;
+    byId('ai-endpoint-row').classList.toggle('hidden', !custom);
+    byId('ai-thinking-row').classList.toggle('hidden', !google);
+    ui.keyInput.value = '';
+    ui.settingsError.textContent = '';
+    ui.models.replaceChildren();
+    if (google) {
+      for (const model of settings.available_models) ui.models.append(new Option(model.label, model.id));
     }
-    const customOpt = document.createElement('option');
-    customOpt.value = '__custom__';
-    customOpt.textContent = 'Custom Model ID...';
-    ui.modelSelect.appendChild(customOpt);
+    ui.model.value = profile?.model ?? '';
+    ui.tools.checked = profile?.tools ?? true;
+    ui.keyInput.required = !profile?.mask && !custom;
+    ui.keyInput.placeholder = profile?.mask ? 'Leave blank to keep saved key' :
+      custom ? 'Optional for local servers' : 'Paste API key';
+    ui.keyStatus.textContent = profile?.mask ? 'Configured ' + profile.mask : 'No key configured';
+    ui.keyClearBtn.classList.toggle('hidden', !profile?.mask || selectedConnection() !== settings.connection);
+  }
 
-    if (presetIds.has(settings.model)) {
-      ui.modelSelect.value = settings.model;
-      ui.customModelRow.classList.add('hidden');
-    } else {
-      ui.modelSelect.value = '__custom__';
-      ui.customModelInput.value = settings.model;
-      ui.customModelRow.classList.remove('hidden');
+  function syncSettingsUI() {
+    if (!settings) return;
+    ui.provider.value = settings.provider;
+    ui.providerName.textContent = ui.provider.selectedOptions[0].textContent;
+    ui.modelName.textContent = settings.model;
+    ui.connection.title = settings.endpoint || 'Google';
+    ui.endpoints.replaceChildren();
+    for (const id of Object.keys(settings.profiles)) {
+      if (id.startsWith('custom|')) ui.endpoints.append(new Option('', id.slice(7)));
     }
-
-    ui.thinkingSelect.value = settings.thinking_level || 'XHIGH';
-
-    if (settings.has_api_key) {
-      ui.keyStatus.textContent = `Key saved locally (${settings.api_key_masked})`;
-      ui.keyClearBtn.classList.remove('hidden');
-      ui.keyToggleBtn.classList.remove('active');
-    } else {
-      ui.keyStatus.textContent = 'Paste your Google AI Studio API key (free tier works with Hydrogen)';
-      ui.keyClearBtn.classList.add('hidden');
-      ui.keyBox.classList.remove('hidden');
-      ui.keyToggleBtn.classList.add('active');
-    }
+    ui.endpoint.value = settings.provider === 'custom' ? settings.endpoint : '';
+    ui.thinkingSelect.value = settings.thinking_level;
+    loadProfile();
+    showConnection(!settings.has_api_key && settings.provider !== 'custom');
   }
 
   function renderSkillsStrip(): void {
@@ -439,14 +447,18 @@ export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
     const empty = document.createElement('div');
     empty.className = 'ai-empty';
     empty.innerHTML = `
-      <strong>RawCharting Gemini Copilot</strong><br>
-      Default: <code>gemini-4-hydrogen</code> at <code>XHIGH</code> thinking.<br><br>
-      Try asking:<br>
-      • <em>"Switch to GBPJPY 1h, take a snapshot and mark key SNR levels"</em><br>
-      • <em>"Analyze the current chart and draw a trendline or supply box"</em><br>
-      • <em>"Write and add an EMA 20/50 Pine v5 indicator"</em><br>
-      • <em>"Use @YourSkillName on XAUUSD 4h"</em>
+      <strong>RawCharting AI</strong>
+      <p>Ask about the current chart, attach a snapshot or use a saved skill with @name.</p>
+      <button class="tb-btn" type="button">Analyze this chart</button>
+      <button class="tb-btn" type="button">Mark support and resistance</button>
+      <button class="tb-btn" type="button">Write a Pine indicator</button>
     `;
+    empty.querySelectorAll('button').forEach(button => {
+      button.onclick = () => {
+        ui.promptInput.value = button.textContent || '';
+        ui.promptInput.focus();
+      };
+    });
     ui.messages.appendChild(empty);
   }
 
@@ -1129,6 +1141,8 @@ export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
 
   function setBusy(nextBusy: boolean, label = 'Thinking...'): void {
     busy = nextBusy;
+    ui.keySaveBtn.disabled = ui.keyClearBtn.disabled = ui.newChatBtn.disabled = busy;
+    ui.keyToggleBtn.disabled = ui.connection.disabled = busy;
     ui.sendBtn.textContent = nextBusy ? 'Stop' : 'Send';
     ui.busyLabel.textContent = label;
     ui.busyLabel.classList.toggle('hidden', !nextBusy);
@@ -1144,11 +1158,11 @@ export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
 
     const prompt = ui.promptInput.value.trim();
     if (!prompt && !pendingSnapshotDataUrl) return;
-    if (!settings?.has_api_key) {
-      ui.keyBox.classList.remove('hidden');
+    if (!settings || (!settings.has_api_key && settings.provider !== 'custom')) {
+      showConnection(true);
       ui.keyInput.focus();
       appendAssistantMessage({
-        text: 'Please save your Google AI Studio API key in the Key box above first.',
+        text: 'Save a model and API key in AI settings first.',
         isError: true,
       });
       return;
@@ -1165,19 +1179,20 @@ export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
 
     const controller = new AbortController();
     activeAbort = controller;
-    setBusy(true, `${selectedThinkingLevel()} thinking...`);
+    setBusy(true, 'Thinking…');
 
     const allActions: AIActionLog[] = [];
     const allThoughts: string[] = [];
-    const requestedModel = selectedModelId();
+    const requestedModel = settings.model;
 
     try {
       let res = await api.aiChat(
         {
           session_id: sessionId,
+          connection: settings.connection,
           message: messageText,
           model: requestedModel,
-          thinking_level: selectedThinkingLevel(),
+          thinking_level: settings.thinking_level,
           active_skill_ids: settings.active_skill_ids,
           chart_context: buildChartContext(),
           snapshot_base64: attachedSnapshot,
@@ -1207,13 +1222,13 @@ export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
           });
         }
         if (controller.signal.aborted) break;
-        setBusy(true, `${selectedThinkingLevel()} thinking...`);
+        setBusy(true, 'Thinking…');
         res = await api.aiSubmitToolResults(
           {
             session_id: sessionId,
             results: toolResults,
             model: requestedModel,
-            thinking_level: selectedThinkingLevel(),
+            thinking_level: settings.thinking_level,
             active_skill_ids: settings.active_skill_ids,
             chart_context: buildChartContext(),
           },
@@ -1243,7 +1258,7 @@ export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
       }
     } catch (err: any) {
       if (err?.name !== 'AbortError') {
-        const msgText = err?.message || 'Gemini request failed.';
+        const msgText = err?.message || 'AI request failed.';
         if (msgText.toLowerCase().includes('session expired')) {
           sessionId = null;
         }
@@ -1274,6 +1289,7 @@ export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
 
   function loadSkillEditor(skill: SavedSkill | null): void {
     editingSkillId = skill?.id ?? null;
+    byId('skill-feedback').textContent = '';
     ui.skillNameInput.value = skill?.name ?? '';
     ui.skillDescInput.value = skill?.description ?? '';
     ui.skillInstructionsInput.value = skill?.instructions ?? '';
@@ -1360,6 +1376,27 @@ export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
   });
   ui.skillNewBtn.addEventListener('click', () => loadSkillEditor(null));
 
+  const fileInput = byId<HTMLInputElement>('skill-file');
+  byId('skill-import-btn').onclick = () => fileInput.click();
+  fileInput.onchange = async () => {
+    const file = fileInput.files?.[0];
+    fileInput.value = '';
+    if (!file) return;
+    try {
+      if (file.size > 512 * 1024) throw new Error('Choose a Markdown file under 512 KB.');
+      const { parseSkillMarkdown } = await import('./skillMarkdown');
+      const skill = parseSkillMarkdown(await file.text(), file.name);
+      loadSkillEditor(null);
+      ui.skillNameInput.value = skill.name;
+      ui.skillDescInput.value = skill.description;
+      ui.skillInstructionsInput.value = skill.instructions;
+      ui.skillInstructionsInput.focus();
+      byId('skill-feedback').textContent = 'Review the instructions before enabling this skill.';
+    } catch (error) {
+      showSkillError(error instanceof Error ? error.message : 'Could not import Markdown.');
+    }
+  };
+
   ui.skillSaveBtn.addEventListener('click', async () => {
     const name = ui.skillNameInput.value.trim();
     const description = ui.skillDescInput.value.trim();
@@ -1369,13 +1406,18 @@ export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
       return;
     }
     showSkillError(null);
+    ui.skillSaveBtn.disabled = true;
     const saved = await api.saveSkill({
       id: editingSkillId ?? undefined,
       name,
       description,
       instructions,
       enabled: true,
-    });
+    }).catch(error => {
+      showSkillError(error.message || 'Could not save skill.');
+      return null;
+    }).finally(() => { ui.skillSaveBtn.disabled = false; });
+    if (!saved) return;
     const idx = savedSkills.findIndex((x) => x.id === saved.id);
     if (idx >= 0) savedSkills[idx] = saved;
     else savedSkills.push(saved);
@@ -1384,7 +1426,7 @@ export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
     renderSavedSkillsList();
     renderSkillsStrip();
     flashButtonConfirm(ui.skillSaveBtn);
-    showAppToast(`Skill "${saved.name}" saved`, 'success');
+    byId('skill-feedback').textContent = 'Saved and enabled';
   });
 
   // ---------------- Controls & Events ----------------
@@ -1403,56 +1445,73 @@ export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
     renderEmptyStateIfNeeded();
     if (prev) void api.aiReset(prev).catch(() => null);
     flashButtonConfirm(ui.newChatBtn);
-    showAppToast('New Gemini conversation started');
+    showAppToast('New AI conversation started');
   });
 
-  ui.keyToggleBtn.addEventListener('click', () => {
-    const hidden = ui.keyBox.classList.toggle('hidden');
-    ui.keyToggleBtn.classList.toggle('active', !hidden);
-    if (!hidden) ui.keyInput.focus();
-  });
-
-  ui.keySaveBtn.addEventListener('click', async () => {
-    const rawKey = ui.keyInput.value.trim();
-    if (!rawKey) return;
-    settings = await api.saveAISettings({ api_key: rawKey });
-    ui.keyInput.value = '';
-    ui.keyBox.classList.add('hidden');
-    syncSettingsUI();
-    flashButtonConfirm(ui.keySaveBtn);
-    showAppToast('API key saved', 'success');
-  });
-
-  ui.keyClearBtn.addEventListener('click', async () => {
-    settings = await api.saveAISettings({ clear_api_key: true });
-    syncSettingsUI();
-  });
-
-  ui.modelSelect.addEventListener('change', async () => {
-    const val = ui.modelSelect.value;
-    if (val === '__custom__') {
-      ui.customModelRow.classList.remove('hidden');
-      ui.customModelInput.focus();
+  async function toggleSettings() {
+    if (!settings) {
+      await ensureHydrated();
+      if (!settings) return;
+      showConnection(true);
       return;
     }
-    ui.customModelRow.classList.add('hidden');
-    if (settings) {
-      settings = await api.saveAISettings({ model: val });
-      syncSettingsUI();
+    const opening = ui.keyBox.classList.contains('hidden');
+    if (opening) syncSettingsUI();
+    showConnection(opening);
+  }
+  ui.keyToggleBtn.onclick = ui.connection.onclick = toggleSettings;
+  ui.provider.onchange = loadProfile;
+  ui.endpoint.oninput = loadProfile;
+  ui.keyInput.oninput = () => {
+    const profile = settings?.profiles[selectedConnection()];
+    ui.keyStatus.textContent = ui.keyInput.value.trim()
+      ? 'New key · Save to apply'
+      : profile?.mask ? 'Configured ' + profile.mask : 'No key configured';
+  };
+
+  async function saveConnection(clear = false) {
+    if (busy || !settings || ui.keySaveBtn.disabled) return;
+    if (!clear && !ui.model.value.trim()) {
+      ui.settingsError.textContent = 'Enter a model ID.';
+      return;
     }
-  });
-
-  ui.customModelSaveBtn.addEventListener('click', async () => {
-    const custom = ui.customModelInput.value.trim();
-    if (!custom) return;
-    settings = await api.saveAISettings({ model: custom });
-    syncSettingsUI();
-  });
-
-  ui.thinkingSelect.addEventListener('change', async () => {
-    const lvl = ui.thinkingSelect.value;
-    settings = await api.saveAISettings({ thinking_level: lvl });
-  });
+    const previous = settings;
+    ui.settingsError.textContent = '';
+    ui.keySaveBtn.disabled = ui.keyClearBtn.disabled = ui.sendBtn.disabled = true;
+    try {
+      settings = await api.saveAISettings(clear ? {
+        provider: settings.provider, endpoint: settings.endpoint, clear_api_key: true,
+      } : {
+        provider: ui.provider.value,
+        endpoint: ui.endpoint.value.trim(),
+        model: ui.model.value.trim(),
+        api_key: ui.keyInput.value.trim() || undefined,
+        thinking_level: ui.thinkingSelect.value,
+        tools: ui.tools.checked,
+      });
+      if (previous.connection !== settings.connection || previous.model !== settings.model ||
+          previous.tools !== settings.tools || clear || ui.keyInput.value.trim()) {
+        const old = sessionId;
+        sessionId = null;
+        if (old) void api.aiReset(old).catch(() => null);
+        ui.messages.replaceChildren();
+        renderEmptyStateIfNeeded();
+      }
+      syncSettingsUI();
+      if (clear) showConnection(true);
+      flashButtonConfirm(ui.connection);
+      showAppToast(clear ? 'Saved key removed' : 'AI connection saved', 'success');
+    } catch (error) {
+      ui.settingsError.textContent = error instanceof Error ? error.message : 'Could not save settings.';
+    } finally {
+      ui.keySaveBtn.disabled = ui.keyClearBtn.disabled = ui.sendBtn.disabled = false;
+    }
+  }
+  ui.keyBox.onsubmit = event => {
+    event.preventDefault();
+    void saveConnection();
+  };
+  ui.keyClearBtn.onclick = () => void saveConnection(true);
 
   ui.snapshotBtn.addEventListener('click', () => {
     const dataUrl = captureChartSnapshotDataUrl(deps.chart);
@@ -1482,7 +1541,8 @@ export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
     }
     ui.promptInput.value = payload.prompt;
     await ensureHydrated();
-    if (payload.autoSend !== false && !busy && settings?.has_api_key) {
+    if (payload.autoSend !== false && !busy && (settings?.has_api_key || settings?.provider === 'custom') &&
+        ui.keyBox.classList.contains('hidden')) {
       void handleSendOrStop();
     } else {
       ui.promptInput.focus();
@@ -1517,7 +1577,7 @@ export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
     if (e.key === 'Escape') closeSkillsModal();
   });
 
-  // Defer AI settings + skills hydration until Gemini panel or Skills modal is opened.
+  // Defer AI settings + skills hydration until AI panel or Skills modal is opened.
   renderEmptyStateIfNeeded();
   if (!ui.panel.classList.contains('hidden')) {
     void ensureHydrated();

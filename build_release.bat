@@ -49,7 +49,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "$bDst = Join-Path $stage 'backend'; New-Item -ItemType Directory -Path $bDst | Out-Null; " ^
   "Get-ChildItem 'backend' -File | Where-Object { $_.Extension -in @('.py','.txt') } | Copy-Item -Destination $bDst; " ^
   "$fDst = Join-Path $stage 'frontend'; New-Item -ItemType Directory -Path $fDst | Out-Null; " ^
-  "foreach ($ff in @('index.html','package.json','package-lock.json','tsconfig.json','vite.config.ts')) { if (Test-Path (Join-Path 'frontend' $ff)) { Copy-Item (Join-Path 'frontend' $ff) -Destination $fDst } }; " ^
+  "foreach ($ff in @('index.html','journal.html','package.json','package-lock.json','tsconfig.json','vite.config.ts')) { if (Test-Path (Join-Path 'frontend' $ff)) { Copy-Item (Join-Path 'frontend' $ff) -Destination $fDst } }; " ^
   "Copy-Item 'frontend\src' -Destination (Join-Path $fDst 'src') -Recurse; " ^
   "Copy-Item 'frontend\dist' -Destination (Join-Path $fDst 'dist') -Recurse; " ^
   "Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zipPath -Force; " ^

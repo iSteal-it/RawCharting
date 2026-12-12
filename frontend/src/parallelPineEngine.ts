@@ -6,7 +6,7 @@ import type {
   PreparedScript,
   ScriptingEngine,
 } from '@luxalgo/vela';
-import { PineWorkerEngine } from '@luxalgo/vela-pinets';
+import type { PineWorkerEngine } from '@luxalgo/vela-pinets';
 
 interface WorkerSlot {
   engine: PineWorkerEngine;
@@ -29,6 +29,7 @@ export class ParallelPineEngine implements ScriptingEngine {
   };
 
   private slots = new Map<string, WorkerSlot>();
+  private WorkerEngine?: typeof PineWorkerEngine;
   private preparedCache = new Map<string, { source: string; prepared: PreparedScript }>();
 
   private getSlot(instanceId: string, resetIfBusy = false): WorkerSlot {
@@ -39,7 +40,8 @@ export class ParallelPineEngine implements ScriptingEngine {
       this.slots.delete(instanceId);
     }
     if (!slot) {
-      slot = { engine: new PineWorkerEngine(), computing: false };
+      if (!this.WorkerEngine) throw new Error('Prepare a Pine script before execution');
+      slot = { engine: new this.WorkerEngine(), computing: false };
       this.slots.set(instanceId, slot);
     }
     return slot;
@@ -50,8 +52,12 @@ export class ParallelPineEngine implements ScriptingEngine {
     if (cached && cached.source === source) {
       return cached.prepared;
     }
-    const prepared = await this.getSlot(instanceId).engine.prepare(source, instanceId);
-    this.preparedCache.set(instanceId, { source, prepared });
+    this.WorkerEngine ??= (await import('@luxalgo/vela-pinets')).PineWorkerEngine;
+    const slot = this.getSlot(instanceId);
+    const prepared = await slot.engine.prepare(source, instanceId);
+    if (this.slots.get(instanceId) === slot) {
+      this.preparedCache.set(instanceId, { source, prepared });
+    }
     return prepared;
   }
 
@@ -88,6 +94,7 @@ export class ParallelPineEngine implements ScriptingEngine {
     return {
       getContext: inner.getContext ? (s) => inner.getContext!(s) : undefined,
       stop: () => {
+        if (sessionStopped || this.slots.get(instanceId) !== slot) return;
         sessionStopped = true;
         // If stopped while still computing synchronously, kill the worker so it doesn't block the next run.
         if (slot.computing) {

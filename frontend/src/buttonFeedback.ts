@@ -11,90 +11,135 @@ const INTERACTIVE_SELECTOR = [
   '.news-ext-link',
 ].join(', ');
 
-const MIN_PRESS_MS = 140;
-
 let initialized = false;
 let toastTimer: number | null = null;
 
-function isTargetDisabled(el: HTMLElement): boolean {
-  if ((el as HTMLButtonElement).disabled) return true;
-  if (el.getAttribute('aria-disabled') === 'true') return true;
-  if (el.classList.contains('unsupported')) return true;
-  return false;
+function controlFor(event: Event) {
+  if (!(event.target instanceof Element)) return null;
+  const el = event.target.closest<HTMLElement>(INTERACTIVE_SELECTOR);
+  return el?.matches(':disabled, [aria-disabled="true"], .unsupported') ? null : el;
 }
 
-function pulsePressed(el: HTMLElement): () => void {
-  const prevTimer = Number(el.dataset.pressTimer || '0');
-  if (prevTimer) {
-    window.clearTimeout(prevTimer);
+// A short press remains visible for one beat. A held control releases immediately.
+function installPressFeedback() {
+  let pressed: HTMLElement | null = null;
+  let started = 0;
+  let pointer: number | null = null;
+  const timers = new WeakMap<HTMLElement, number>();
+
+  function release(cancel = false) {
+    const el = pressed;
+    if (!el) return;
+    pressed = null;
+    pointer = null;
+    const remaining = cancel ? 0 : 78 - (performance.now() - started);
+    if (remaining <= 0) el.classList.remove('is-pressed');
+    else timers.set(el, window.setTimeout(() => el.classList.remove('is-pressed'), remaining));
   }
-  const startedAt = performance.now();
-  el.classList.add('is-pressed');
+  function press(el: HTMLElement, id: number | null) {
+    release(true);
+    clearTimeout(timers.get(el));
+    started = performance.now();
+    pressed = el;
+    pointer = id;
+    el.classList.add('is-pressed');
+  }
+  document.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || !event.isPrimary) return;
+    const el = controlFor(event);
+    if (el) press(el, event.pointerId);
+  }, true);
+  window.addEventListener('pointerup', event => {
+    if (pointer === event.pointerId) release();
+  }, true);
+  window.addEventListener('pointercancel', event => {
+    if (pointer === event.pointerId) release(true);
+  }, true);
+  document.addEventListener('keydown', event => {
+    if (event.repeat || !['Enter', ' '].includes(event.key)) return;
+    const el = controlFor(event);
+    if (el && event.target === el && !el.isContentEditable) press(el, null);
+  }, true);
+  window.addEventListener('keyup', event => {
+    if (pointer === null && ['Enter', ' '].includes(event.key)) release();
+  }, true);
+  window.addEventListener('blur', () => release(true));
+  document.addEventListener('focusout', () => { if (pointer === null) release(true); });
+}
 
-  let released = false;
-  const release = () => {
-    if (released) return;
-    released = true;
-    const elapsed = performance.now() - startedAt;
-    const wait = Math.max(0, MIN_PRESS_MS - elapsed);
-    const tid = window.setTimeout(() => {
-      el.classList.remove('is-pressed');
-      delete el.dataset.pressTimer;
-    }, wait);
-    el.dataset.pressTimer = String(tid);
-  };
+const hints: Record<string, string> = {
+  'chart-settings-btn': 'Chart settings',
+  'chart-style-btn': 'Change chart style',
+  'toggle-drawings-btn': 'Hide or show drawings',
+  'indicators-btn': 'Indicators and Pine Script',
+  'tf-more-btn': 'Intervals and toolbar settings',
+  'trade-history-btn': 'Show MT5 trade history',
+  'clear-drawings-btn': 'Clear drawings and chart notes',
+  'wl-cols-btn': 'Watchlist columns',
+  'symbol-picker-btn': 'Search MT5 symbols',
+};
 
-  // Fallback release if pointerup occurs outside window or element is detached
-  window.setTimeout(release, 450);
-  return release;
+function installTooltips() {
+  const tip = document.createElement('div');
+  tip.className = 'control-tip';
+  tip.setAttribute('aria-hidden', 'true');
+  document.body.appendChild(tip);
+  let current: HTMLElement | null = null;
+  let title = '';
+  let timer = 0;
+  function hide() {
+    clearTimeout(timer);
+    if (current && title && !current.title) current.title = title;
+    current = null;
+    tip.classList.remove('visible');
+  }
+  function show(event: Event) {
+    const el = controlFor(event);
+    if (!el || el === current || !el.closest('.edge, .wl-header, .chart-nav-bar, .notes-toolbox-header, .news-header, .ai-header')) return;
+    if (!el.title || el.matches('#status-pill, #rail-update-btn')) return;
+    hide();
+    current = el;
+    title = el.title;
+    if (!el.getAttribute('aria-label') && !el.textContent?.trim()) el.setAttribute('aria-label', title);
+    el.removeAttribute('title');
+    timer = window.setTimeout(() => {
+      if (!el.isConnected || !el.getClientRects().length) return hide();
+      const label = hints[el.id] ?? title;
+      const shortcut = label.match(/\((Ctrl\+.|Alt\+.|Esc|[+-])\)$/);
+      tip.textContent = shortcut ? label.slice(0, shortcut.index).trim() : label;
+      if (shortcut) {
+        const key = document.createElement('kbd');
+        key.textContent = shortcut[1];
+        tip.append(key);
+      }
+      const rect = el.getBoundingClientRect();
+      const left = rect.left + (rect.width - tip.offsetWidth) / 2;
+      tip.style.left = Math.max(6, Math.min(left, innerWidth - tip.offsetWidth - 6)) + 'px';
+      tip.style.top = (rect.bottom + tip.offsetHeight + 12 < innerHeight
+        ? rect.bottom + 8 : rect.top - tip.offsetHeight - 8) + 'px';
+      tip.classList.add('visible');
+    }, event.type === 'focusin' ? 100 : 380);
+  }
+  document.addEventListener('pointerover', e => { if (e.pointerType === 'mouse') show(e); });
+  document.addEventListener('pointerout', e => {
+    if (current && !(e.relatedTarget instanceof Node && current.contains(e.relatedTarget))) hide();
+  });
+  document.addEventListener('focusin', e => {
+    if (e.target instanceof Element && e.target.matches(':focus-visible')) show(e);
+  });
+  document.addEventListener('focusout', hide);
+  document.addEventListener('pointerdown', hide, true);
+  document.addEventListener('keydown', hide, true);
+  window.addEventListener('blur', hide);
+  window.addEventListener('resize', hide);
+  window.addEventListener('scroll', hide, true);
 }
 
 export function initGlobalButtonFeedback(): void {
   if (initialized) return;
   initialized = true;
-
-  let activeRelease: (() => void) | null = null;
-
-  document.addEventListener(
-    'pointerdown',
-    (ev) => {
-      if (ev.button !== 0 && ev.pointerType === 'mouse') return;
-      const raw = ev.target as HTMLElement | null;
-      if (!raw) return;
-      const target = raw.closest<HTMLElement>(INTERACTIVE_SELECTOR);
-      if (!target || isTargetDisabled(target)) return;
-
-      activeRelease?.();
-      activeRelease = pulsePressed(target);
-    },
-    { capture: true, passive: true },
-  );
-
-  const handleUp = () => {
-    if (activeRelease) {
-      activeRelease();
-      activeRelease = null;
-    }
-  };
-
-  window.addEventListener('pointerup', handleUp, { capture: true, passive: true });
-  window.addEventListener('pointercancel', handleUp, { capture: true, passive: true });
-  window.addEventListener('blur', handleUp, { passive: true });
-
-  document.addEventListener(
-    'keydown',
-    (ev) => {
-      if (ev.key !== 'Enter' && ev.key !== ' ') return;
-      const raw = ev.target as HTMLElement | null;
-      if (!raw) return;
-      if (raw.tagName === 'INPUT' || raw.tagName === 'TEXTAREA' || raw.isContentEditable) return;
-      const target = raw.closest<HTMLElement>(INTERACTIVE_SELECTOR);
-      if (!target || isTargetDisabled(target)) return;
-      const rel = pulsePressed(target);
-      window.setTimeout(rel, MIN_PRESS_MS);
-    },
-    { capture: true, passive: true },
-  );
+  installPressFeedback();
+  installTooltips();
 }
 
 export function flashButtonConfirm(el: HTMLElement | null | undefined, durationMs = 900): void {

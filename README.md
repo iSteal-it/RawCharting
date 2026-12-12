@@ -2,7 +2,7 @@
 
 > **Lightweight, minimalist TradingView alternative—100% free. Includes AI chart analysis, bar/candle replay, backtesting, and all pro charting tools.**
 
-**RawCharting** is a free, minimalist, lightweight TradingView alternative featuring built-in AI, candle & bar replay, and all pro charting tools unlocked. Built as a fast local Windows desktop web app powered by `@luxalgo/vela`, RawCharting connects directly to your running **MetaTrader 5 (MT5)** terminal for real-time market data, multi-timeframe technical analysis, strategy backtesting, market news, and Gemini AI chart analysis—with zero subscription paywalls.
+**RawCharting** is a free, minimalist, lightweight TradingView alternative featuring built-in AI, candle & bar replay, and all pro charting tools unlocked. Built as a fast local Windows desktop web app powered by `@luxalgo/vela`, RawCharting connects directly to your running **MetaTrader 5 (MT5)** terminal for real-time market data, multi-timeframe technical analysis, strategy backtesting, market news, and AI chart analysis—with zero subscription paywalls.
 
 ---
 
@@ -13,7 +13,7 @@ Most trading platforms lock candle replay, multiple indicators, multi-timeframe 
 - **100% Free & Open Source** — All pro charting tools unlocked with no subscription tiers or feature limits.
 - **Minimalist & Lightweight** — Fast desktop charting UI with Light and Dark themes, custom timezones, and responsive layout controls.
 - **Free Candle & Bar Replay + Backtesting** — Replay historical price action on any symbol and timeframe (`1m` to `1W`) from `0.5x` to `100x` speed with sub-timeframe intrabar ticks and simulated trade execution.
-- **Built-in Gemini AI Chart Analysis** — Ask the integrated AI copilot to inspect chart snapshots, mark support/resistance zones, draw trendlines or Fibonacci retracements, write Pine Script indicators, and review market news.
+- **Built-in AI Chart Analysis** — Ask the integrated AI copilot to inspect chart snapshots, mark support/resistance zones, draw trendlines or Fibonacci retracements, write Pine Script indicators, and review market news.
 - **Direct MetaTrader 5 (MT5) Live Feed** — Stream live broker quotes and deep candle history directly from any MT5 broker terminal without storing passwords or installing Expert Advisors.
 
 ---
@@ -32,15 +32,25 @@ Most trading platforms lock candle replay, multiple indicators, multi-timeframe 
 - **Interactive Backtesting & Paper Trading**: Place BUY/SELL simulated orders directly on the chart in **Replay** or **Live Demo** mode using real broker symbol specifications (contract size, tick value, spread, swaps, leverage, and P&L in USD and pips).
 - **Drag-and-Drop SL / TP on Chart**: Grab entry, Stop Loss, or Take Profit lines directly on the chart canvas to adjust risk levels with live pip and dollar impact readouts.
 
-### Built-in Gemini AI Chart Copilot
-- **Visual Chart Analysis**: Uses Google Gemini models (`Gemini 4 Hydrogen`, `Gemini 4 Neon`, `Gemini 3.8 Flash`, `Gemini 3.5 Flash-Lite` with configurable thinking levels) using your own Google AI Studio API key.
+### Built-in AI Chart Copilot
+- **Provider selection** lets you connect Google, OpenAI, Anthropic or a local or hosted OpenAI-compatible Chat Completions service. Model features and provider charges vary.
 - **Autonomous Chart Control**: Switch markets, capture chart snapshots, place and update chart drawings at exact candle timestamps and prices, create Pine Script indicators, control Candle Replay, and organize your watchlist.
-- **Reusable Gemini Skills**: Save custom trading playbooks (`SKILL.md` prompts) and invoke them anytime (e.g., `@YourSkillName on XAUUSD 4h`).
+- **Reusable AI Skills**: Save custom trading playbooks (`SKILL.md` prompts) and invoke them anytime (e.g., `@YourSkillName on XAUUSD 4h`).
+
+### Customize the workspace
+
+The default layout uses a single 44 px top toolbar, a 32 px bottom bar and two 44 px sidebars. Drawing tools sit on the left. Watchlist, News, AI, Notes and Journal sit on the right.
+
+- Click the sliders at the top right or right-click a toolbar to open **Customize workspace**.
+- Choose an edge to change its size, swap it with another edge, or edit its tools. Drag rows to reorder them. Choose **Add tool** to bring back a hidden item or move one from another edge.
+- Hold **Alt** and drag a toolbar control directly to another position. The focus and customization buttons stay accessible at the top right.
+- Watchlist, News and AI share one expandable panel. Choose its edge and size separately. Drag its inner border to resize, or double-click to return to its regular size.
+- **Reset to default view** restores the panels, tool order, pinned timeframes, spacing and accent. **Undo reset** restores the previous workspace while the editor is open. Your chart theme, drawings, custom timeframes, notes and indicators stay intact.
 
 ### Watchlist, Multi-Terminal MT5 & Market News
 - **Advanced Watchlist**: Drag-and-drop symbol reordering, custom sections, color flags, custom labels, and **14 real-time MT5 columns** (Last, Bid, Ask, Spread, High, Low, Open, Prev Close, Change, Change %, Volume, Time, Swap Long, Swap Short).
 - **Multi-Terminal MT5 Switcher**: Automatically detects running MT5 terminals (Pepperstone, IC Markets, FTMO, XM, HFM, MetaQuotes Demo, etc.) and lets you switch terminals from the top bar.
-- **Integrated Market News & Analysis**: Live news and technical analysis charts from Economies.com, FXStreet, and any custom RSS/Atom feeds or websites you add, with one-click **Ask Gemini About This**.
+- **Integrated Market News & Analysis**: Live news and technical analysis charts from Economies.com, FXStreet, and any custom RSS/Atom feeds or websites you add, with one-click **Ask AI About This**.
 
 ---
 
@@ -62,7 +72,7 @@ Most trading platforms lock candle replay, multiple indicators, multi-timeframe 
 ### Running from Source (For Developers)
 If you cloned this repository directly instead of downloading a Release ZIP:
 1. Install **Node.js LTS** ([nodejs.org](https://nodejs.org/)).
-2. Double-click **`setup.bat`** — it will create `backend/.venv`, install Python packages, run `npm install` + `npm run build` inside `frontend/`, and initialize `config.json`.
+2. Double-click **`setup.bat`** — it will create `backend/.venv`, install Python packages, run `npm install` + `npm run build` inside `frontend/`, and initialize your Windows profile.
 3. Double-click **`Launch_Chart.bat`** to start both the FastAPI backend and Vite dev server.
 
 ---
@@ -75,17 +85,24 @@ RawCharting uses MetaQuotes' official local Python `MetaTrader5` IPC bridge:
 - Keep **MetaTrader 5** open and logged in on the same Windows user privilege level (do not run MT5 "As Administrator" unless RawCharting is also elevated).
 - If you run multiple MT5 terminals simultaneously, click the connection status pill in the top-right bar to switch terminals or set a startup default.
 
-*(Optional)* To enable the **Gemini AI Copilot**, click the Gemini icon in the right sidebar, click **Key**, and paste your Google AI Studio API key.
+### Connect an AI model
+
+1. Open **AI → Settings** and choose a provider. For **OpenAI-compatible**, enter a base URL ending in the API version or a full Chat Completions URL. Local servers can use HTTP on localhost. Remote servers require HTTPS.
+2. Enter the exact model ID and your API key. A compatible endpoint that needs no authentication can use a blank key. Turn off **Allow chart tools** for models without function calling. Attach snapshots only to models with image support.
+3. Click **Save connection**. Changing provider, model, key or tool access starts a new conversation. Each provider and custom endpoint retains its own settings. Saving does not send a test request.
+4. Open **AI → Skills → Import SKILL.md**. Review the name, description and Markdown instructions, then choose **Save & Enable Skill**. The editor reads optional YAML front matter. It does not run scripts or load additional files. Toggle skills in the AI panel or mention one with `@skill-name` in a message.
+
+Messages include chart context, enabled or mentioned skills and attached images. With chart tools enabled the provider can request data, including snapshots, and change chart objects. Use providers and skill files you trust.
 
 ---
 
 ## Automatic GitHub Updates
 
 - On every launch, **RawCharting** checks GitHub **once** in the background (configured via `github_repo` in `version.json`).
-- **If no update is available**, the update button below the AI icon on the right sidebar stays disabled/unclickable.
+- **If no update is available**, the update button in the header stays disabled/unclickable.
 - **If a newer release is available**, RawCharting automatically downloads and stages it in `data/updates/`.
   - The right-rail update button turns green and becomes clickable so you can view release notes and click **Restart & Update Now**, or simply close and reopen RawCharting on your next launch to apply it automatically.
-- Updates **never overwrite** your `data/` folder (drawings, custom indicators, Gemini skills, API key, saved preferences, terminal settings) or your local `config.json`.
+- Updates leave your Windows profile and legacy files in place.
 
 ---
 
@@ -108,10 +125,15 @@ RawCharting uses MetaQuotes' official local Python `MetaTrader5` IPC bridge:
 
 ## Repository Structure (Code vs User Data)
 
-All user-generated and machine-local data is excluded via `.gitignore`:
-- `data/` — Gemini API key (`ai_settings.json`), MT5 account metadata (`terminal_settings.json`), per-symbol drawings, custom `.pine` indicators, Gemini `.md` skills, watchlist, chart preferences, news sources, and update staging.
-- `config.json` — Optional local configuration overrides (use `config.example.json` as reference).
-- `backend/.venv/` & `frontend/node_modules/` & `frontend/dist/`.
+RawCharting stores user files in **`%LOCALAPPDATA%\RawCharting\profile`**. Paste that path into File Explorer. Back up the entire folder with the app closed. It includes drawings, notes, snapshots, journal books and settings, Markdown skills, Pine indicators, the watchlist, preferences, terminal settings, news sources and `config.json`. Treat backups as private. Saved AI provider keys are stored in plain text in `ai_settings.json`.
+
+On first setup or launch, RawCharting copies the old app's `data/` files and `config.json` into a new profile. It skips update staging and process IDs. Close the old app first. The original files remain as a backup and may contain your API key. Keep them private and use the release script to share the app. New saves go to the profile. Edit the profile's `config.json` for local overrides.
+
+All installations under one Windows account share the default profile. To choose a different folder, set `RAWCHARTING_DATA_DIR` to an absolute directory outside the installation before setup and use the same setting for launch and shutdown. Existing directories are used as-is, without importing legacy files. To restore a backup, put its contents in the selected folder before launching.
+
+Browser storage also holds journal mirrors, pending changes, cash flows, replay and demo sessions, and panel layout. These stay with the browser profile and site address. A file backup alone does not capture them. Allow edits to sync before closing the browser.
+
+The installation keeps disposable runtime files in `data/` (process IDs and updates). Git ignores this folder, legacy `config.json`, dependencies and compiled frontend assets.
 
 ---
 
@@ -127,4 +149,4 @@ Yes. RawCharting includes a built-in Candle & Bar Replay engine (`0.5x`–`100x`
 RawCharting connects locally to your running MetaTrader 5 terminal via MetaQuotes' official Python IPC bridge, supporting forex, indices, gold/commodities, and crypto symbols provided by your MT5 broker.
 
 ### Does RawCharting support Pine Script?
-Yes. You can write, save, and apply Pine Script v5 and v6 indicators directly inside RawCharting, or ask the built-in Gemini AI Copilot to generate and apply Pine Script indicators for you.
+Yes. You can write, save, and apply Pine Script v5 and v6 indicators directly inside RawCharting, or ask the built-in AI Copilot to generate and apply Pine Script indicators for you.

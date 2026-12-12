@@ -11,7 +11,7 @@ export interface ChartSnapshotCapture {
 }
 
 const ALLOWED_NOTE_COLORS = new Set<string>(['blue', 'green', 'red', 'amber']);
-const SNAPSHOT_SERVER_URL_RE = /^\/api\/storage\/notes\/snapshots\/[A-Za-z0-9_-]{4,64}\.(?:png|jpg|jpeg|webp)$/;
+const SNAPSHOT_SERVER_URL_RE = /^\/api\/storage\/(?:notes|journal)\/snapshots\/[A-Za-z0-9_-]{4,64}\.(?:png|jpg|jpeg|webp)$/;
 const SNAPSHOT_DATA_URL_RE = /^data:image\/(?:png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=\s]+$/i;
 
 export function stripZeroWidth(text: string): string {
@@ -320,6 +320,34 @@ export function extractNotePreviewText(rawHtml: string): string {
   return snapLabel.slice(0, 90);
 }
 
+/** Extract full readable plain text from rich note HTML (without 90-char preview truncation). */
+export function extractNotePlainText(rawHtml: string): string {
+  if (!rawHtml) return '';
+  const parser = new DOMParser();
+  const parsed = parser.parseFromString(rawHtml, 'text/html');
+  for (const card of Array.from(
+    parsed.body.querySelectorAll<HTMLElement>('.note-snapshot-card[data-snapshot="true"]'),
+  )) {
+    const sym = (card.getAttribute('data-symbol') || '').trim();
+    const tf = (card.getAttribute('data-tf') || '').trim();
+    const marker = sym ? `[Snapshot ${sym}${tf ? ` · ${tf}` : ''}]` : '[Snapshot]';
+    card.replaceWith(parsed.createTextNode(`\n${marker}\n`));
+  }
+  for (const br of Array.from(parsed.body.querySelectorAll('br'))) {
+    br.replaceWith('\n');
+  }
+  for (const blk of Array.from(
+    parsed.body.querySelectorAll('p, div, li, h1, h2, h3, h4, blockquote, tr'),
+  )) {
+    blk.appendChild(parsed.createTextNode('\n'));
+  }
+  return stripZeroWidth(parsed.body.textContent || '')
+    .replace(/[ \t\r\f\v]+/g, ' ')
+    .replace(/ *\n */g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 export function isRichEditorEmpty(editor: HTMLElement): boolean {
   const text = stripZeroWidth(editor.textContent || '').trim();
   if (text.length > 0) return false;
@@ -545,6 +573,7 @@ export interface RichNoteEditorOptions {
   onContentChanged?: (reason: 'input' | 'format' | 'todo' | 'snapshot' | 'paste') => void;
   onSaveShortcut?: () => void;
   onCaptureChartSnapshot?: () => ChartSnapshotCapture | null;
+  uploadSnapshot?: (imageDataUrl: string) => Promise<{ url: string }>;
 }
 
 export interface RichNoteEditorHandle {
@@ -555,8 +584,47 @@ export interface RichNoteEditorHandle {
   normalizeTodos: () => void;
   updateToolbarActiveStates: () => void;
   captureAndAppendSnapshot: () => Promise<void>;
+  insertImageDataUrl: (
+    imageDataUrl: string,
+    meta?: { symbol?: string; timeframe?: string; capturedAt?: number },
+  ) => Promise<void>;
   closeColorPopover: () => void;
   destroy: () => void;
+}
+
+export async function readImageFileAsSafeDataUrl(file: File): Promise<string | null> {
+  const rawDataUrl = await new Promise<string | null>((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : null);
+    reader.onerror = () => resolve(null);
+    reader.readAsDataURL(file);
+  });
+  if (!rawDataUrl) return null;
+  if (SNAPSHOT_DATA_URL_RE.test(rawDataUrl) && file.size <= 8 * 1024 * 1024) {
+    return rawDataUrl;
+  }
+  // Re-encode unsupported image types (e.g. BMP/GIF) or oversized images onto canvas as PNG
+  return new Promise<string | null>((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const maxW = 2400;
+      const scale = img.naturalWidth > maxW ? maxW / img.naturalWidth : 1;
+      const w = Math.max(1, Math.round(img.naturalWidth * scale));
+      const h = Math.max(1, Math.round(img.naturalHeight * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        resolve(null);
+        return;
+      }
+      ctx.drawImage(img, 0, 0, w, h);
+      resolve(canvas.toDataURL('image/png'));
+    };
+    img.onerror = () => resolve(null);
+    img.src = rawDataUrl;
+  });
 }
 
 export function attachRichNoteEditor(opts: RichNoteEditorOptions): RichNoteEditorHandle {
@@ -1242,6 +1310,44 @@ export function attachRichNoteEditor(opts: RichNoteEditorOptions): RichNoteEdito
     colorBtn.setAttribute('aria-expanded', 'false');
   }
 
+  async function insertImageDataUrl(
+    imageDataUrl: string,
+    meta?: { symbol?: string; timeframe?: string; capturedAt?: number },
+  ): Promise<void> {
+    if (!SNAPSHOT_DATA_URL_RE.test(imageDataUrl.trim())) {
+      showAppToast('Unsupported image format (use PNG, JPEG, or WebP)', 'warn');
+      return;
+    }
+    let storedUrl = imageDataUrl;
+    const uploader = opts.uploadSnapshot ?? ((url: string) => api.uploadNoteSnapshot(url));
+    try {
+      const uploaded = await uploader(imageDataUrl);
+      if (uploaded?.url && sanitizeSnapshotUrl(uploaded.url)) {
+        storedUrl = uploaded.url;
+      }
+    } catch {
+      // Fallback to inline safe data URI when backend is unreachable
+    }
+
+    if (isRichEditorEmpty(editor)) {
+      editor.innerHTML = '';
+    }
+    const card = createSnapshotCardElement({
+      src: storedUrl,
+      symbol: meta?.symbol || 'Screenshot',
+      timeframe: meta?.timeframe || '',
+      capturedAt: meta?.capturedAt || Date.now(),
+    });
+    editor.appendChild(card);
+
+    const trailingP = document.createElement('p');
+    trailingP.appendChild(document.createElement('br'));
+    editor.appendChild(trailingP);
+
+    editor.scrollTop = editor.scrollHeight;
+    emitChange('snapshot');
+  }
+
   async function captureAndAppendSnapshot(): Promise<void> {
     if (capturingSnapshot) return;
     if (!opts.onCaptureChartSnapshot) {
@@ -1262,32 +1368,12 @@ export function attachRichNoteEditor(opts: RichNoteEditorOptions): RichNoteEdito
         return;
       }
 
-      let storedUrl = captured.imageDataUrl;
-      try {
-        const uploaded = await api.uploadNoteSnapshot(captured.imageDataUrl);
-        if (uploaded?.url && sanitizeSnapshotUrl(uploaded.url)) {
-          storedUrl = uploaded.url;
-        }
-      } catch {
-        // Fallback to inline safe data URI when backend is unreachable
-      }
-
-      if (isRichEditorEmpty(editor)) {
-        editor.innerHTML = '';
-      }
-      const card = createSnapshotCardElement({
-        src: storedUrl,
+      await insertImageDataUrl(captured.imageDataUrl, {
         symbol: captured.symbol,
         timeframe: captured.timeframe,
         capturedAt: captured.capturedAt,
       });
-      editor.appendChild(card);
 
-      const trailingP = document.createElement('p');
-      trailingP.appendChild(document.createElement('br'));
-      editor.appendChild(trailingP);
-
-      editor.scrollTop = editor.scrollHeight;
       if (snapshotBtn) {
         flashButtonConfirm(snapshotBtn);
       }
@@ -1296,7 +1382,6 @@ export function attachRichNoteEditor(opts: RichNoteEditorOptions): RichNoteEdito
         'success',
         1400,
       );
-      emitChange('snapshot');
     } finally {
       capturingSnapshot = false;
       if (snapshotBtn) {
@@ -1520,6 +1605,23 @@ export function attachRichNoteEditor(opts: RichNoteEditorOptions): RichNoteEdito
   };
 
   const onEditorPaste = (ev: ClipboardEvent) => {
+    const items = Array.from(ev.clipboardData?.items ?? []);
+    const imageItem = items.find((it) => it.kind === 'file' && it.type.startsWith('image/'));
+    const imageFile = imageItem?.getAsFile() ?? Array.from(ev.clipboardData?.files ?? []).find((f) => f.type.startsWith('image/'));
+    if (imageFile) {
+      ev.preventDefault();
+      void readImageFileAsSafeDataUrl(imageFile).then((dataUrl) => {
+        if (!dataUrl) {
+          showAppToast('Could not read pasted image', 'warn');
+          return;
+        }
+        return insertImageDataUrl(dataUrl, { symbol: 'Screenshot', capturedAt: Date.now() }).then(() => {
+          showAppToast('Screenshot attached', 'success', 1300);
+        });
+      });
+      return;
+    }
+
     const html = ev.clipboardData?.getData('text/html');
     const plain = ev.clipboardData?.getData('text/plain') || '';
     ev.preventDefault();
@@ -1620,6 +1722,7 @@ export function attachRichNoteEditor(opts: RichNoteEditorOptions): RichNoteEdito
     normalizeTodos,
     updateToolbarActiveStates,
     captureAndAppendSnapshot,
+    insertImageDataUrl,
     closeColorPopover,
     destroy() {
       toolbar.removeEventListener('mousedown', onToolbarMouseDown);

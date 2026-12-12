@@ -123,12 +123,12 @@ if exist "frontend\dist\index.html" (
 )
 
 echo [4/4] Initializing local config and dependency hashes...
-if not exist "config.json" (
-    if exist "config.example.json" (
-        copy /y "config.example.json" "config.json" >nul
-    )
-)
 "backend\.venv\Scripts\python.exe" -c "import sys; sys.path.insert(0, 'backend'); from updater import record_dependency_hashes; record_dependency_hashes()"
+if errorlevel 1 (
+    echo [ERROR] Could not initialize RawCharting storage.
+    if /i not "%~1"=="--no-pause" pause
+    exit /b 1
+)
 
 echo.
 echo ============================================

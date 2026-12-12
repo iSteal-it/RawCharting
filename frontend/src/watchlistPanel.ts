@@ -58,7 +58,6 @@ export interface WatchlistPanelDeps {
   getActiveSymbol: () => string;
   formatTime?: (utcMs: number) => string;
   onSelectSymbol: (symbol: string) => Promise<void> | void;
-  onResize?: () => void;
   onSymbolsChange?: (symbols: string[]) => void;
 }
 
@@ -111,12 +110,8 @@ const FLAG_COLOR_MAP = new Map<WatchlistFlagColor, FlagColorMeta>(
   WATCHLIST_FLAGS.map((f) => [f.id, f]),
 );
 
-const WATCHLIST_WIDTH_STORAGE_KEY = 'rawcharting.watchlist.width.v1';
 const WATCHLIST_STATE_STORAGE_KEY = 'rawcharting.watchlist.state.v1';
 const WATCHLIST_COLS_STORAGE_KEY = 'rawcharting.watchlist.columns.v1';
-const DEFAULT_PANEL_WIDTH = 250;
-const MIN_PANEL_WIDTH = 220;
-const MAX_PANEL_WIDTH = 760;
 
 interface StoredWatchlistMirror {
   active_id: string;
@@ -395,7 +390,6 @@ function positionFloatingMenu(
 export function initWatchlistPanel(deps: WatchlistPanelDeps): WatchlistPanelHandle {
   const ui = {
     panel: byId<HTMLElement>('watchlist-panel'),
-    resizer: byId<HTMLDivElement>('wl-resizer'),
     addBtn: byId<HTMLButtonElement>('wl-add-btn'),
     addSectionBtn: byId<HTMLButtonElement>('wl-add-section-btn'),
     colsBtn: byId<HTMLButtonElement>('wl-cols-btn'),
@@ -450,64 +444,6 @@ export function initWatchlistPanel(deps: WatchlistPanelDeps): WatchlistPanelHand
     rafId: number | null;
   } | null = null;
   let clickSuppressTimer: number | null = null;
-
-  // ---------------- Panel Width Persistence & Resizer ----------------
-  function applyPanelWidth(width: number, notify = false): void {
-    const clamped = Math.round(Math.max(MIN_PANEL_WIDTH, Math.min(MAX_PANEL_WIDTH, width)));
-    ui.panel.style.width = `${clamped}px`;
-    ui.panel.style.minWidth = `${clamped}px`;
-    if (notify) deps.onResize?.();
-  }
-
-  try {
-    const savedW = Number(localStorage.getItem(WATCHLIST_WIDTH_STORAGE_KEY));
-    if (Number.isFinite(savedW) && savedW >= MIN_PANEL_WIDTH && savedW <= MAX_PANEL_WIDTH) {
-      applyPanelWidth(savedW, false);
-    }
-  } catch {
-    // ignore storage errors
-  }
-
-  ui.resizer.addEventListener('pointerdown', (ev) => {
-    if (ev.button !== 0) return;
-    ev.preventDefault();
-    const startX = ev.clientX;
-    const startWidth = ui.panel.getBoundingClientRect().width || DEFAULT_PANEL_WIDTH;
-    ui.resizer.classList.add('is-resizing');
-    document.body.classList.add('wl-resizing-panel');
-
-    const onMove = (moveEv: PointerEvent) => {
-      applyPanelWidth(startWidth + (startX - moveEv.clientX), true);
-    };
-
-    const onUp = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
-      ui.resizer.classList.remove('is-resizing');
-      document.body.classList.remove('wl-resizing-panel');
-      const finalWidth = Math.round(ui.panel.getBoundingClientRect().width || DEFAULT_PANEL_WIDTH);
-      try {
-        localStorage.setItem(WATCHLIST_WIDTH_STORAGE_KEY, String(finalWidth));
-      } catch {
-        // ignore storage errors
-      }
-      deps.onResize?.();
-    };
-
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
-  });
-
-  ui.resizer.addEventListener('dblclick', () => {
-    applyPanelWidth(DEFAULT_PANEL_WIDTH, true);
-    try {
-      localStorage.removeItem(WATCHLIST_WIDTH_STORAGE_KEY);
-    } catch {
-      // ignore storage errors
-    }
-  });
 
   // ---------------- List / Item Helpers ----------------
   function ensureValidLists(): void {
@@ -2372,6 +2308,10 @@ export function initWatchlistPanel(deps: WatchlistPanelDeps): WatchlistPanelHand
 
     renderColumnsHeader();
     const active = getActiveList();
+    const tracked = new Set(getActiveSymbols());
+    for (const symbol of tickMap.keys()) {
+      if (!tracked.has(symbol)) tickMap.delete(symbol);
+    }
     const items = active.items;
     const prevScroll = ui.list.scrollTop;
 

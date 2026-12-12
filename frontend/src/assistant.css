@@ -1,0 +1,78 @@
+.ai-panel { width: 396px; }
+.ai-panel .ai-title { font-size: 16px; }
+.ai-panel .ai-sparkle { color: var(--ink); }
+.ai-header .ai-hdr-btn, .ai-composer .sm-btn {
+  height: 29px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 7px;
+  font-size: 12px;
+  background: transparent;
+  border-color: transparent;
+}
+.ai-header .ai-hdr-btn:hover, .ai-header .ai-hdr-btn.active, .ai-composer .sm-btn:hover,
+.ai-panel .ai-skill-chip.active { background: var(--wash); color: var(--ink); border-color: transparent; }
+#ai-connection {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 12px 15px;
+  background: var(--bg-panel);
+  color: var(--text-secondary);
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  cursor: pointer;
+}
+#ai-connection:hover { background: var(--bg-elevated); }
+#ai-connection strong { color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#ai-connection svg { flex: none; margin-left: auto; }
+#ai-connection[aria-expanded=true] svg { transform: rotate(180deg); }
+#ai-key-box:not(.hidden) ~ * { display: none; }
+#ai-key-box { padding: 18px; gap: 13px; overflow-y: auto; background: var(--bg-panel); border: none; }
+#ai-key-box label { display: grid; gap: 6px; font-weight: 550; font-size: 12px; }
+#ai-key-box label.ai-tool-option { display: flex; align-items: center; cursor: pointer; }
+#ai-key-box input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--brand); }
+#ai-key-box :is(input:not([type=checkbox]),select) {
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  color: var(--text-primary);
+  border-radius: 8px;
+  font-weight: 450;
+  font-size: 13px;
+}
+#ai-key-box :is(input,select):focus-visible { outline: 2px solid var(--ink); }
+#ai-key-box small { line-height: 1.55; font-size: 11.5px; color: var(--text-secondary); }
+#ai-settings-error:empty { display: none; }
+#ai-settings-error { color: var(--red); font-size: 12px; }
+#ai-key-save-btn { flex: none; justify-content: center; height: 36px; border-radius: 8px; }
+.ai-panel .ai-empty { border: none; background: transparent; font-size: 13px; }
+.ai-empty strong { font-size: 19px; letter-spacing: -.5px; }
+.ai-empty p { margin: 6px 0 20px; }
+.ai-empty button {
+  width: 100%;
+  border-radius: 9px;
+  margin-top: 6px;
+  height: 36px;
+  background: var(--bg-elevated);
+  justify-content: space-between;
+}
+.ai-empty button::after { content: '↗'; color: var(--ink); }
+.ai-skills-strip { padding: 10px 14px; max-height: 105px; overflow-y: auto; }
+#skill-import-btn { margin-left: auto; color: var(--ink); background: var(--wash); }
+#skills-modal .modal-header { gap: 10px; }
+@media (prefers-reduced-motion:no-preference) {
+  #ai-key-box:not(.hidden), .ai-empty, .ai-msg { animation: rc-menu 170ms var(--ease-out); }
+}
+
+#skill-feedback { margin-right: auto; color: var(--text-secondary); font-size: 12px; }
+@media (max-width: 640px) {
+  #skills-modal .ind-body { flex-direction: column; }
+  #skills-modal .ind-sidebar { width: 100%; max-height: 140px; }
+  #skills-modal .ind-editor-pane { min-height: 0; overflow-y: auto; }
+  #skills-modal .ind-actions { flex-wrap: wrap; }
+}

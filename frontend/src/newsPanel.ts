@@ -807,8 +807,8 @@ export function initNewsPanel(deps: NewsPanelDeps): NewsPanelHandle {
       const geminiBtn = document.createElement('button');
       geminiBtn.type = 'button';
       geminiBtn.className = 'ind-mini-btn news-ask-btn';
-      geminiBtn.textContent = '✨ Ask Gemini';
-      geminiBtn.title = 'Send this article and any attached chart to Gemini';
+      geminiBtn.textContent = 'Ask AI';
+      geminiBtn.title = 'Send this article and any attached chart to AI';
       geminiBtn.addEventListener('click', (ev) => {
         ev.stopPropagation();
         void sendItemToGemini(item);

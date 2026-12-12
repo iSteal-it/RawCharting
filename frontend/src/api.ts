@@ -8,6 +8,8 @@ export interface Mt5Status {
   account_mode: string | null;
   account_login?: number | null;
   account_currency?: string | null;
+  account_balance?: number | null;
+  account_equity?: number | null;
   terminal_name: string | null;
   active_terminal_path?: string | null;
   default_terminal_path?: string | null;
@@ -186,6 +188,90 @@ export interface SavedNoteSnapshot {
   bytes: number;
 }
 
+export type JournalSide = 'BUY' | 'SELL' | '';
+export type JournalOutcome = 'win' | 'loss' | 'breakeven' | 'open' | 'planned';
+export type JournalSource = 'manual' | 'mt5' | 'replay' | 'live_demo';
+
+export interface JournalEntry {
+  id: string;
+  title: string;
+  symbol: string;
+  timeframe: string;
+  side: JournalSide;
+  status: JournalOutcome;
+  session: string;
+  lots: number | null;
+  entry_price: number | null;
+  exit_price: number | null;
+  sl_price: number | null;
+  tp_price: number | null;
+  pnl: number | null;
+  rr: number | null;
+  gross_profit?: number | null;
+  commission?: number | null;
+  swap?: number | null;
+  fee?: number | null;
+  pips?: number | null;
+  reason?: string;
+  open_time?: number | null;
+  close_time?: number | null;
+  digits?: number | null;
+  account_key?: string;
+  account_currency?: string;
+  position_id?: number | null;
+  emotion: string;
+  rating: number;
+  tags: string[];
+  custom_fields?: Record<string, string>;
+  traded_at: number;
+  source: JournalSource;
+  source_trade_id: string;
+  content_html: string;
+  todos_total?: number;
+  todos_done?: number;
+  created_at?: number;
+  updated_at?: number;
+}
+
+export type JournalEntrySavePayload = {
+  id?: string;
+  title: string;
+  symbol: string;
+  timeframe: string;
+  side: JournalSide;
+  status: JournalOutcome;
+  session: string;
+  lots: number | null;
+  entry_price: number | null;
+  exit_price: number | null;
+  sl_price: number | null;
+  tp_price: number | null;
+  pnl: number | null;
+  rr: number | null;
+  gross_profit?: number | null;
+  commission?: number | null;
+  swap?: number | null;
+  fee?: number | null;
+  pips?: number | null;
+  reason?: string;
+  open_time?: number | null;
+  close_time?: number | null;
+  digits?: number | null;
+  account_key?: string;
+  account_currency?: string;
+  position_id?: number | null;
+  emotion: string;
+  rating: number;
+  tags: string[];
+  custom_fields?: Record<string, string>;
+  traded_at: number;
+  source: JournalSource;
+  source_trade_id: string;
+  content_html: string;
+  todos_total?: number;
+  todos_done?: number;
+};
+
 export interface ChartNoteCardRecord {
   id: string;
   paneId: string;
@@ -224,6 +310,9 @@ export interface Mt5ClosedTrade {
   net_pnl: number;
   reason: string;
   comment: string;
+  digits?: number;
+  sl?: number | null;
+  tp?: number | null;
 }
 
 export interface Mt5OpenPosition {
@@ -245,19 +334,98 @@ export interface Mt5OpenPosition {
   net_pnl: number;
   reason: string;
   comment: string;
+  digits?: number;
+}
+
+export type Mt5BalanceOpType =
+  | 'DEPOSIT'
+  | 'WITHDRAWAL'
+  | 'TRANSFER_IN'
+  | 'TRANSFER_OUT'
+  | 'CREDIT'
+  | 'BONUS'
+  | 'ADJUSTMENT';
+
+export interface Mt5BalanceOperation {
+  id: string;
+  deal_ticket: number;
+  order_ticket: number;
+  deal_type: number;
+  op_type: Mt5BalanceOpType;
+  label: string;
+  time_ms: number;
+  amount: number;
+  profit: number;
+  comment: string;
 }
 
 export interface Mt5TradeHistoryResponse {
   symbol: string;
   resolved_symbol: string;
   digits: number;
+  broker_name?: string | null;
+  account_mode?: string | null;
+  active_terminal_path?: string | null;
   account_currency: string;
   account_login?: number | null;
+  account_balance?: number | null;
+  account_equity?: number | null;
   server?: string | null;
+  server_offset_ms?: number | null;
   from_ms: number;
   to_ms: number;
   closed_trades: Mt5ClosedTrade[];
   open_positions: Mt5OpenPosition[];
+  balance_operations?: Mt5BalanceOperation[];
+  symbol_specs?: Record<string, BrokerSymbolSpec>;
+}
+
+export interface JournalAccountConfig {
+  account_key: string;
+  broker_name: string;
+  account_login: number | null;
+  server: string;
+  broker_offset_ms?: number | null;
+  account_currency: string;
+  account_balance: number | null;
+  account_equity: number | null;
+  start_date_ms: number | null;
+  start_entry_id?: string | null;
+  start_entry_time_ms?: number | null;
+  start_entry_label?: string | null;
+  end_mode: 'present' | 'custom';
+  end_date_ms: number | null;
+  last_synced_at: number | null;
+}
+
+export type JournalCustomFieldType = 'text' | 'number' | 'select' | 'boolean' | 'date' | 'rating';
+
+export interface JournalCustomFieldDef {
+  key: string;
+  type: JournalCustomFieldType;
+  options?: string[];
+}
+
+export interface JournalSettingsResponse {
+  last_account_key: string;
+  accounts: Record<string, JournalAccountConfig>;
+  hidden_builtin_fields?: string[];
+  custom_field_defs?: JournalCustomFieldDef[];
+  journal_timezone?: string;
+}
+
+export interface JournalBook {
+  id: string;
+  name: string;
+  entry_count?: number;
+  created_at?: number;
+  updated_at?: number;
+}
+
+export interface JournalBooksResponse {
+  active_journal_id: string;
+  journals: JournalBook[];
+  journal?: JournalBook;
 }
 
 export interface Preferences {
@@ -283,6 +451,11 @@ export interface AIModelOption {
 }
 
 export interface AISettings {
+  provider: string;
+  connection: string;
+  endpoint: string;
+  tools: boolean;
+  profiles: Record<string, { model: string; tools: boolean; mask: string }>;
   has_api_key: boolean;
   api_key_masked: string;
   model: string;
@@ -504,7 +677,7 @@ async function ndjsonFetch<T>(
     } else if (ev?.type === 'result') {
       finalResult = ev.data as T;
     } else if (ev?.type === 'error') {
-      throw new Error(String(ev.detail || 'Gemini request failed.'));
+      throw new Error(String(ev.detail || 'AI request failed.'));
     }
   };
 
@@ -526,9 +699,25 @@ async function ndjsonFetch<T>(
   }
 
   if (finalResult === undefined) {
-    throw new Error('Gemini stream ended before returning a result.');
+    throw new Error('AI stream ended before returning a result.');
   }
   return finalResult;
+}
+
+// Preserve save order per resource and let a rapid switch back read the latest save.
+const pendingRequests = new Map<string, Promise<unknown>>();
+
+function orderedFetch<T>(url: string, init?: RequestInit, key = url): Promise<T> {
+  const previous = pendingRequests.get(key);
+  const send = () => jsonFetch<T>(url, init);
+  if (key === url && init?.method !== 'POST') return previous ? previous.then(send) : send();
+  const request = previous ? previous.then(send, send) : send();
+  pendingRequests.set(key, request);
+  const clear = () => {
+    if (pendingRequests.get(key) === request) pendingRequests.delete(key);
+  };
+  void request.then(clear, clear);
+  return request;
 }
 
 export const api = {
@@ -644,7 +833,7 @@ export const api = {
     }),
 
   getDrawings: (symbol: string) =>
-    jsonFetch<{ symbol: string; drawings: unknown[]; groups?: unknown[] }>(
+    orderedFetch<{ symbol: string; drawings: unknown[]; groups?: unknown[] }>(
       `/api/storage/drawings/${encodeURIComponent(symbol)}`,
     ),
 
@@ -654,7 +843,7 @@ export const api = {
     groups?: unknown[],
     keepalive = false,
   ) =>
-    jsonFetch<{ symbol: string; drawings: unknown[]; groups?: unknown[] }>(
+    orderedFetch<{ symbol: string; drawings: unknown[]; groups?: unknown[] }>(
       `/api/storage/drawings/${encodeURIComponent(symbol)}`,
       {
         method: 'POST',
@@ -725,14 +914,113 @@ export const api = {
       { method: 'DELETE' },
     ),
 
+  getJournals: () =>
+    jsonFetch<JournalBooksResponse>('/api/storage/journals', { cache: 'no-store' }),
+
+  createJournal: (name: string, activate = true) =>
+    jsonFetch<JournalBooksResponse>('/api/storage/journals', {
+      method: 'POST',
+      body: JSON.stringify({ name, activate }),
+    }),
+
+  setActiveJournal: (journalId: string) =>
+    jsonFetch<JournalBooksResponse>('/api/storage/journals/active', {
+      method: 'POST',
+      body: JSON.stringify({ journal_id: journalId }),
+    }),
+
+  renameJournal: (journalId: string, name: string) =>
+    jsonFetch<JournalBooksResponse>(`/api/storage/journals/${encodeURIComponent(journalId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ name }),
+    }),
+
+  deleteJournal: (journalId: string) =>
+    jsonFetch<JournalBooksResponse>(`/api/storage/journals/${encodeURIComponent(journalId)}`, {
+      method: 'DELETE',
+    }),
+
+  getJournalSettings: (journalId?: string) =>
+    jsonFetch<JournalSettingsResponse>(
+      journalId
+        ? `/api/storage/journal/settings?journal_id=${encodeURIComponent(journalId)}`
+        : '/api/storage/journal/settings',
+      { cache: 'no-store' },
+    ),
+
+  saveJournalSettings: (payload: {
+    journal_id?: string;
+    last_account_key?: string;
+    account_config?: Partial<JournalAccountConfig> & { account_key: string };
+    hidden_builtin_fields?: string[];
+    custom_field_defs?: JournalCustomFieldDef[];
+    journal_timezone?: string;
+  }) =>
+    jsonFetch<JournalSettingsResponse>('/api/storage/journal/settings', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  syncMt5Journal: (payload: {
+    account_key: string;
+    journal_id?: string;
+    trades: JournalEntrySavePayload[];
+    prune_stale_open?: boolean;
+  }) =>
+    orderedFetch<{ entries: JournalEntry[]; created: number; updated: number }>(
+      '/api/storage/journal/sync-mt5',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+      `journal:${payload.journal_id ?? ''}`,
+    ),
+
+  getJournalEntries: (journalId?: string) =>
+    orderedFetch<{ entries: JournalEntry[] }>(
+      journalId
+        ? `/api/storage/journal?journal_id=${encodeURIComponent(journalId)}`
+        : '/api/storage/journal',
+      { cache: 'no-store' },
+      `journal:${journalId ?? ''}`,
+    ),
+
+  saveJournalEntry: (payload: JournalEntrySavePayload & { journal_id?: string }, keepalive = false) =>
+    orderedFetch<JournalEntry>('/api/storage/journal', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      keepalive,
+    }, `journal:${payload.journal_id ?? ''}`),
+
+  deleteJournalEntry: (id: string, journalId?: string) =>
+    orderedFetch<{ deleted: boolean; id: string }>(
+      journalId
+        ? `/api/storage/journal/${encodeURIComponent(id)}?journal_id=${encodeURIComponent(journalId)}`
+        : `/api/storage/journal/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+      `journal:${journalId ?? ''}`,
+    ),
+
+  uploadJournalSnapshot: (imageDataUrl: string) =>
+    jsonFetch<SavedNoteSnapshot>('/api/storage/journal/snapshots', {
+      method: 'POST',
+      body: JSON.stringify({ image_data_url: imageDataUrl }),
+    }),
+
+  deleteJournalSnapshot: (filename: string) =>
+    jsonFetch<{ deleted: boolean; filename: string }>(
+      `/api/storage/journal/snapshots/${encodeURIComponent(filename)}`,
+      { method: 'DELETE' },
+    ),
+
   getChartNotes: (symbol: string) =>
-    jsonFetch<{ symbol: string; cards: ChartNoteCardRecord[]; updated_at?: number }>(
+    orderedFetch<{ symbol: string; cards: ChartNoteCardRecord[]; updated_at?: number }>(
       `/api/storage/chart-notes?symbol=${encodeURIComponent(symbol)}`,
       { cache: 'no-store' },
     ),
 
   saveChartNotes: (symbol: string, cards: ChartNoteCardRecord[], keepalive = false) =>
-    jsonFetch<{ symbol: string; cards: ChartNoteCardRecord[]; updated_at?: number }>(
+    orderedFetch<{ symbol: string; cards: ChartNoteCardRecord[]; updated_at?: number }>(
       `/api/storage/chart-notes?symbol=${encodeURIComponent(symbol)}`,
       {
         method: 'POST',
@@ -744,6 +1032,9 @@ export const api = {
   getAISettings: () => jsonFetch<AISettings>('/api/ai/settings'),
 
   saveAISettings: (payload: {
+    provider?: string;
+    endpoint?: string;
+    tools?: boolean;
     api_key?: string;
     clear_api_key?: boolean;
     model?: string;
@@ -778,6 +1069,7 @@ export const api = {
 
   aiChat: (
     payload: {
+      connection?: string;
       session_id?: string | null;
       message: string;
       model?: string;

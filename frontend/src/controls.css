@@ -1,0 +1,174 @@
+/* Controls share the same press timing, without shifting the pointer target. */
+:root { --ease-out: cubic-bezier(.2,.75,.25,1); --edge: color-mix(in srgb,var(--brand) 23%,var(--border)); }
+:where(button, [role=button], .wl-row, .symbol-row, .news-card, .vela-dtb-hit) {
+  -webkit-tap-highlight-color: transparent;
+}
+html :is(button, .wl-row, .symbol-row, .news-card, .vela-dtb-hit) {
+  transition: background-color 140ms, color 140ms, border-color 140ms, box-shadow 160ms, scale 190ms var(--ease-out);
+}
+html button:not(:disabled):is(.is-pressed,:active) {
+  scale: .966;
+  transition-duration: 60ms;
+  box-shadow: inset 0 0 0 1px var(--edge), inset 0 2px 4px #07183512;
+}
+html :is(.wl-row,.news-card,.symbol-row).is-pressed { background-color: var(--wash); }
+html button:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
+.edge .right-rail-btn, .topbar .tb-btn, .wl-icon-btn { border-radius: 8px; }
+.edge .right-rail-btn.active, .topbar .tb-btn[aria-expanded=true], .topbar .tb-btn[aria-pressed=true] {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb,var(--brand) 14%,transparent);
+}
+.edge #workspace-options, .tb-btn.primary {
+  background-image: linear-gradient(175deg,#ffffff15,#0000000a);
+  box-shadow: inset 0 1px 0 #ffffff35, inset 0 0 0 1px #0001, 0 2px 4px #09183b1a;
+}
+.edge #workspace-options:hover { box-shadow: 0 3px 12px color-mix(in srgb,var(--brand) 24%,transparent); }
+.edge #workspace-options:active { box-shadow: inset 0 2px 4px #0002; }
+.edge .right-rail-btn svg, .topbar svg { width: 18px; height: 18px; }
+:is(.edge,.chart-nav-bar,.wl-header,.ai-hdr-btn,.vela-dtb) svg {
+  flex: none;
+  pointer-events: none;
+  transform-origin: center;
+  transition: transform 230ms var(--ease-out), stroke 160ms, fill 160ms;
+}
+:is(.edge,.bottombar-right) :is(.chevron,.caret,.status-caret,.tf-more-caret,.tz-caret) svg {
+  display: block;
+  width: 13px;
+  height: 13px;
+  stroke-width: 2.3;
+}
+[aria-expanded=true] :is(.caret,.status-caret,.tz-caret) svg { transform: rotate(180deg); }
+.ai-hdr-btn svg { width: 15px; height: 15px; display: block; }
+.edge .vela-dtb { border-color: var(--border) !important; }
+.edge .vela-dtb-hit:not(.vela-dtb-hit--arrow) {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+}
+.edge .vela-dtb [data-active="1"] .vela-dtb-hit:not(.vela-dtb-hit--arrow),
+.edge .vela-dtb button:hover:not(:disabled) .vela-dtb-hit {
+  background: var(--wash);
+  color: var(--ink);
+}
+html .chart-nav-bar {
+  gap: 3px;
+  padding: 4px;
+  border-radius: 12px;
+  background: color-mix(in srgb,var(--bg-panel) 94%,transparent);
+  box-shadow: 0 3px 14px #07163814, 0 1px 2px #09142f0d;
+  backdrop-filter: blur(10px);
+}
+.nav-btn { width: 30px; height: 28px; border-radius: 7px; }
+.nav-btn svg { width: 16px; height: 16px; }
+.tf-group {
+  position: relative;
+  isolation: isolate;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--bg-elevated);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.tf-group::before {
+  content: '';
+  position: absolute;
+  inset: 3px auto 3px 0;
+  z-index: -1;
+  width: var(--interval-width,0);
+  transform: translateX(var(--interval-left,0));
+  border-radius: 6px;
+  background: var(--bg-panel);
+  box-shadow: 0 1px 4px #0717311c, inset 0 0 0 1px var(--edge);
+  transition: transform 210ms var(--ease-out), width 180ms var(--ease-out);
+}
+.topbar .tf-group[data-aligned] .tf-btn.active { background: transparent; font-weight: 700; }
+.topbar .tf-btn { height: 27px; border-radius: 6px; font-size: 12px; }
+:is(#focus-view,#toggle-drawings-btn) path { transition: opacity 160ms, stroke-dashoffset 220ms; }
+:is(#focus-view,#toggle-drawings-btn) path:last-child { opacity: 0; }
+#focus-view[aria-pressed=true] path:first-child { opacity: 0; }
+#toggle-drawings-btn path:last-child { stroke-dasharray: 26; stroke-dashoffset: 26; }
+#focus-view[aria-pressed=true] path:last-child, #toggle-drawings-btn.active path:last-child { opacity: 1; stroke-dashoffset: 0; }
+#appearance input[type=checkbox]::before { transition: transform 190ms var(--ease-out); }
+#appearance input[type=checkbox] { transition: background 180ms; }
+.accent-options button[aria-pressed=true]::after {
+  content: '';
+  display: block;
+  margin: auto;
+  width: 4px;
+  height: 8px;
+  border: solid white;
+  border-width: 0 2px 2px 0;
+  transform: translateY(-1px) rotate(45deg);
+}
+@media (hover:hover) {
+  .edge .right-rail-btn:not(:disabled):hover, .topbar .tb-btn:not(:disabled):hover,
+  .edge .icon-only:hover, .nav-btn:hover, .wl-icon-btn:hover {
+    background-color: var(--wash);
+    color: var(--ink);
+  }
+  #chart-settings-btn:hover svg { transform: rotate(48deg); }
+  #theme-toggle-btn:hover svg { transform: rotate(-18deg) scale(1.1); }
+  :is(#rail-gemini-btn,#nav-zoom-in-btn,#symbol-picker-btn,.vela-dtb button):hover svg { transform: scale(1.12); }
+  #nav-zoom-out-btn:hover svg { transform: scale(.84); }
+  :is(#nav-pan-left-btn,#undo-drawing-btn,#replay-toggle-btn):hover:not(:disabled) svg { transform: translateX(-2px); }
+  :is(#nav-pan-right-btn,#redo-drawing-btn):hover:not(:disabled) svg { transform: translateX(2px); }
+  #nav-reset-view-btn:hover svg { transform: rotate(-36deg); }
+  #wl-add-btn:hover svg { transform: rotate(90deg); }
+  #clear-drawings-btn:hover:not(:disabled), .modal-close:hover {
+    color: var(--red);
+    background: color-mix(in srgb,var(--red) 10%,transparent);
+  }
+  :is(#clear-drawings-btn,#workspace-options,#rail-notes-btn,#chart-style-btn,#indicators-btn) path {
+    transform-box: fill-box;
+    transform-origin: center;
+    transition: transform 210ms var(--ease-out);
+  }
+  #clear-drawings-btn:hover path:last-child { transform: translateY(-2px) rotate(-9deg); }
+  #workspace-options:hover path:last-child { transform: rotate(180deg); }
+  #rail-notes-btn:hover path:last-child { transform: translate(1px,-1px); }
+  #chart-style-btn:hover path:last-child { transform: translateY(2px); }
+  #indicators-btn:hover path:last-child { transform: translateY(-2px); }
+}
+.control-tip {
+  position: fixed;
+  z-index: 100000;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  max-width: min(300px,95vw);
+  padding: 7px 10px;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.45;
+  background: #20283a;
+  color: white;
+  border: 1px solid #ffffff20;
+  border-radius: 7px;
+  box-shadow: 0 4px 14px #0b143628;
+  opacity: 0;
+  translate: 0 -3px;
+  transition: opacity 110ms, translate 130ms var(--ease-out);
+}
+.control-tip.visible { opacity: 1; translate: 0; }
+.control-tip kbd { border-radius: 4px; background: #ffffff1a; padding: 1px 5px; font: inherit; }
+html .is-confirmed { color: var(--green); background-color: color-mix(in srgb,var(--green) 12%,var(--bg-panel)); }
+html .app-toast { border-radius: 9px; padding: 8px 13px; }
+@keyframes rc-confirm { from { box-shadow: 0 0 0 0 color-mix(in srgb,var(--green) 42%,transparent); } to { box-shadow: 0 0 0 5px transparent; } }
+@keyframes rc-panel { from { opacity: .3; translate: 10px 0; } }
+@keyframes rc-menu { from { opacity: 0; translate: 0 -4px; scale: .985; } }
+@keyframes rc-icon { from { opacity: .25; transform: scale(.72) rotate(-25deg); } }
+@media (prefers-reduced-motion:no-preference) {
+  .is-confirmed { animation: rc-confirm 380ms ease-out; }
+  .workspace > aside:not(.hidden) { animation: rc-panel 180ms var(--ease-out); }
+  :is(.modal-backdrop:not(.hidden) > .modal,.tf-popover,.tz-popover,.chart-style-menu,.terminal-menu,.wl-popover-menu,.floating-toolbox,.replay-bar,#appearance:popover-open) {
+    animation: rc-menu 160ms var(--ease-out);
+  }
+  #theme-toggle-btn svg:not(.hidden), .right-rail-btn.active svg, .accent-options button[aria-pressed=true]::after {
+    animation: rc-icon 220ms var(--ease-out);
+  }
+}
+@media (prefers-reduced-motion:reduce) {
+  :is(button,button *, .control-tip,.app-toast,.tf-group::before,.chart-nav-bar,.wl-row,.symbol-row,.news-card,#appearance input,#appearance input::before) {
+    transition: none !important;
+  }
+  html button:not(:disabled):is(.is-pressed,:active) { scale: 1; }
+}

@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import base64
 import copy
+import hashlib
 import json
 import math
 import os
 import re
+import shutil
 import threading
 import time
 import uuid
@@ -17,6 +19,13 @@ from config import (
     DRAWINGS_DIR,
     INDICATORS_DIR,
     INDICATORS_INDEX_FILE,
+    JOURNAL_BOOKS_DIR,
+    JOURNAL_BOOKS_REGISTRY_FILE,
+    JOURNAL_DIR,
+    JOURNAL_INDEX_FILE,
+    JOURNAL_SETTINGS_FILE,
+    JOURNAL_SNAPSHOTS_DIR,
+    MT5_SLTP_CACHE_FILE,
     NEWS_SETTINGS_FILE,
     NOTES_CHART_CARDS_DIR,
     NOTES_DIR,
@@ -47,24 +56,37 @@ DEFAULT_WATCHLIST_SYMBOLS = ("EURUSD", "GBPUSD", "USDJPY", "XAUUSD")
 
 
 def _read_json(path: Path, default: Any) -> Any:
-    if not path.exists():
+    try:
+        with path.open("r", encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
         return default
-    with path.open("r", encoding="utf-8") as f:
-        return json.load(f)
 
 
 def _write_json(path: Path, data: Any) -> None:
-    ensure_data_dirs()
+    path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
     with tmp.open("w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
     tmp.replace(path)
 
 
-def _safe_symbol_filename(symbol: str) -> str:
-    # Preserve readability while remaining safe on Windows filesystems.
-    cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", symbol.strip())
-    return cleaned or "UNKNOWN"
+def _symbol_path(directory: Path, symbol: str) -> Path:
+    # Old filenames collapsed punctuation to "_". Keep the original owner's file
+    # while giving other symbols with the same filename their own stable path.
+    name = symbol.strip()
+    cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", name) or "UNKNOWN"
+    original = directory / f"{cleaned}.json"
+    if "_" not in cleaned and cleaned == name:
+        return original
+    digest = hashlib.sha256(name.encode("utf-8")).hexdigest()[:24]
+    distinct = directory / f"symbol~{digest}.json"
+    if distinct.exists():
+        return distinct
+    stored = _read_json(original, {})
+    if stored and stored.get("symbol", name) != name:
+        return distinct
+    return original if stored or name == cleaned else distinct
 
 
 def _normalize_theme(raw: Any) -> str:
@@ -485,7 +507,7 @@ def save_watchlist(symbols: list[str]) -> list[str]:
 
 def get_drawings(symbol: str) -> dict[str, Any]:
     with _lock:
-        path = DRAWINGS_DIR / f"{_safe_symbol_filename(symbol)}.json"
+        path = _symbol_path(DRAWINGS_DIR, symbol)
         data = _read_json(path, {"symbol": symbol, "drawings": [], "groups": []})
         return {
             "symbol": data.get("symbol", symbol),
@@ -501,7 +523,7 @@ def save_drawings(
     groups: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     with _lock:
-        path = DRAWINGS_DIR / f"{_safe_symbol_filename(symbol)}.json"
+        path = _symbol_path(DRAWINGS_DIR, symbol)
         if not drawings and not groups:
             path.unlink(missing_ok=True)
             return {
@@ -639,9 +661,16 @@ def _get_persisted_ai_settings() -> dict[str, Any]:
         level = str(data.get("thinking_level") or "XHIGH").strip().upper()
         if level not in {"LOW", "MEDIUM", "HIGH", "XHIGH"}:
             level = "XHIGH"
+        profiles = data.get("profiles") or {
+            "google": {
+                "api_key": str(data.get("api_key") or "").strip(),
+                "model": str(data.get("model") or "gemini-4-hydrogen"),
+                "tools": True,
+            }
+        }
         normalized = {
-            "api_key": str(data.get("api_key") or "").strip(),
-            "model": str(data.get("model") or "gemini-4-hydrogen"),
+            "connection": data.get("connection") or "google",
+            "profiles": profiles,
             "thinking_level": level,
             "active_skill_ids": [str(x).strip() for x in data.get("active_skill_ids", []) if str(x).strip()],
             "panel_open": bool(data.get("panel_open", False)),
@@ -653,15 +682,31 @@ def _get_persisted_ai_settings() -> dict[str, Any]:
 def get_ai_settings(include_secret: bool = False) -> dict[str, Any]:
     with _lock:
         persisted = _get_persisted_ai_settings()
-        # Env fallback is resolved at read time without leaking into persisted JSON.
-        raw_key = persisted["api_key"] or str(os.environ.get("GEMINI_API_KEY") or "").strip()
-        result: dict[str, Any] = {
+        from ai_providers import endpoint_for
+        connection = persisted["connection"]
+        profiles = persisted["profiles"]
+        current = profiles[connection]
+        provider, _, url = connection.partition("|")
+        raw_key = current["api_key"]
+        if provider == "google" and not raw_key:
+            raw_key = os.environ.get("GEMINI_API_KEY", "").strip()
+        result = {
+            "connection": connection,
+            "provider": provider,
+            "endpoint": endpoint_for(provider, url),
+            "tools": current.get("tools", True),
             "has_api_key": bool(raw_key),
             "api_key_masked": _mask_api_key(raw_key),
-            "model": persisted["model"],
+            "model": current["model"],
             "thinking_level": persisted["thinking_level"],
             "active_skill_ids": list(persisted["active_skill_ids"]),
             "panel_open": persisted["panel_open"],
+            "profiles": {
+                name: {"model": profile["model"], "tools": profile.get("tools", True),
+                       "mask": _mask_api_key(profile["api_key"] or
+                               (os.environ.get("GEMINI_API_KEY", "") if name == "google" else ""))}
+                for name, profile in profiles.items()
+            },
         }
         if include_secret:
             result["api_key"] = raw_key
@@ -675,15 +720,33 @@ def save_ai_settings(
     thinking_level: str | None = None,
     active_skill_ids: list[str] | None = None,
     panel_open: bool | None = None,
+    provider: str | None = None,
+    endpoint: str | None = None,
+    tools: bool | None = None,
 ) -> dict[str, Any]:
     global _ai_settings_cache
+    from ai_providers import endpoint_for
     with _lock:
         current = _get_persisted_ai_settings()
-        next_key = current["api_key"]
+        connection = current["connection"]
+        if provider is not None:
+            url = endpoint_for(provider, endpoint or "")
+            connection = "custom|" + url if provider == "custom" else provider
+        profiles = current["profiles"].copy()
+        profile = profiles.get(connection, {})
+        next_key = profile.get("api_key", "")
         if clear_api_key:
             next_key = ""
         elif api_key is not None:
             next_key = api_key.strip()
+        next_model = (model or profile.get("model", "")).strip()
+        if not next_model:
+            raise ValueError("Enter the exact model ID from your AI provider.")
+        profiles[connection] = {
+            "api_key": next_key,
+            "model": next_model,
+            "tools": tools if tools is not None else profile.get("tools", True),
+        }
 
         next_level = (
             str(thinking_level).strip().upper()
@@ -694,8 +757,8 @@ def save_ai_settings(
             next_level = "XHIGH"
 
         payload = {
-            "api_key": next_key,
-            "model": (str(model).strip() if model is not None and str(model).strip() else current["model"]),
+            "profiles": profiles,
+            "connection": connection,
             "thinking_level": next_level,
             "active_skill_ids": (
                 [str(x).strip() for x in active_skill_ids if str(x).strip()]
@@ -819,72 +882,88 @@ _SNAPSHOT_FILENAME_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}\.(?:png|jpg|jpeg|webp)
 _SNAPSHOT_SRC_RE = re.compile(
     r"/api/storage/notes/snapshots/([A-Za-z0-9_-]{4,64}\.(?:png|jpg|jpeg|webp))"
 )
+_JOURNAL_SNAPSHOT_SRC_RE = re.compile(
+    r"/api/storage/journal/snapshots/([A-Za-z0-9_-]{4,64}\.(?:png|jpg|jpeg|webp))"
+)
 
 
-def _extract_snapshot_filenames(html: str) -> set[str]:
+def _extract_snapshot_filenames(html: str, pattern: re.Pattern[str] = _SNAPSHOT_SRC_RE) -> set[str]:
     if not html:
         return set()
-    return set(_SNAPSHOT_SRC_RE.findall(html))
+    return set(pattern.findall(html))
 
 
-def _is_snapshot_referenced(filename: str, *, ignore_note_id: str = "") -> bool:
+def _is_snapshot_referenced_in_dirs(
+    filename: str,
+    url_prefix: str,
+    dirs: tuple[Path, ...],
+    *,
+    ignore_id: str = "",
+) -> bool:
     if not _SNAPSHOT_FILENAME_RE.match(filename):
         return False
-    token = f"/api/storage/notes/snapshots/{filename}"
-    if NOTES_DIR.is_dir():
-        for path in NOTES_DIR.glob("*.json"):
-            if path.name == "index.json":
+    token = f"{url_prefix}{filename}"
+    for directory in dirs:
+        if not directory.is_dir():
+            continue
+        for path in directory.glob("*.json"):
+            if path.name in ("index.json", "settings.json"):
                 continue
-            if ignore_note_id and path.stem == ignore_note_id:
+            if ignore_id and path.stem == ignore_id:
                 continue
             try:
                 if token in path.read_text(encoding="utf-8", errors="ignore"):
                     return True
             except OSError:
-                continue
-    if NOTES_CHART_CARDS_DIR.is_dir():
-        for path in NOTES_CHART_CARDS_DIR.glob("*.json"):
-            try:
-                if token in path.read_text(encoding="utf-8", errors="ignore"):
-                    return True
-            except OSError:
-                continue
+                return True  # Cannot rule out a reference.
     return False
 
 
-def _prune_unused_snapshots(candidates: set[str], *, ignore_note_id: str = "") -> None:
+def _is_snapshot_referenced(filename: str, *, ignore_note_id: str = "") -> bool:
+    return _is_snapshot_referenced_in_dirs(
+        filename,
+        "/api/storage/notes/snapshots/",
+        (NOTES_DIR, NOTES_CHART_CARDS_DIR),
+        ignore_id=ignore_note_id,
+    )
+
+
+def _prune_unused_snapshots_in_dirs(
+    candidates: set[str],
+    snapshots_dir: Path,
+    url_prefix: str,
+    scan_dirs: tuple[tuple[Path, str, bool], ...],
+) -> None:
     remaining = {f for f in candidates if _SNAPSHOT_FILENAME_RE.match(f)}
     if not remaining:
         return
 
-    def _scan_dir(directory: Path, skip_stem: str = "", skip_index: bool = False) -> None:
+    for directory, skip_stem, skip_index in scan_dirs:
         if not remaining or not directory.is_dir():
-            return
+            continue
         for path in directory.glob("*.json"):
-            if skip_index and path.name == "index.json":
+            if skip_index and path.name in ("index.json", "settings.json"):
                 continue
             if skip_stem and path.stem == skip_stem:
                 continue
             try:
                 text = path.read_text(encoding="utf-8", errors="ignore")
             except OSError:
-                continue
+                return  # Retry cleanup later rather than deleting a linked image.
             still_unused = {
                 fn for fn in remaining
-                if f"/api/storage/notes/snapshots/{fn}" not in text
+                if f"{url_prefix}{fn}" not in text
             }
             remaining.intersection_update(still_unused)
             if not remaining:
                 return
 
-    _scan_dir(NOTES_DIR, skip_stem=ignore_note_id, skip_index=True)
-    _scan_dir(NOTES_CHART_CARDS_DIR)
     if not remaining:
         return
 
-    snap_root = NOTES_SNAPSHOTS_DIR.resolve()
+    snap_root = snapshots_dir.resolve()
     for fname in remaining:
-        target = (NOTES_SNAPSHOTS_DIR / fname).resolve()
+        target = (snapshots_dir / fname).resolve()
         if snap_root in target.parents and target.is_file():
             try:
                 target.unlink()
@@ -892,8 +971,20 @@ def _prune_unused_snapshots(candidates: set[str], *, ignore_note_id: str = "") -
                 pass
 
 
-def save_note_snapshot(image_data_url: str) -> dict[str, Any]:
-    """Decode and save a user note chart snapshot PNG/JPEG/WebP under `data/notes/snapshots/`."""
+def _prune_unused_snapshots(candidates: set[str], *, ignore_note_id: str = "") -> None:
+    _prune_unused_snapshots_in_dirs(
+        candidates,
+        NOTES_SNAPSHOTS_DIR,
+        "/api/storage/notes/snapshots/",
+        ((NOTES_DIR, ignore_note_id, True), (NOTES_CHART_CARDS_DIR, "", False)),
+    )
+
+
+def _save_snapshot_to_dir(
+    image_data_url: str,
+    snapshots_dir: Path,
+    url_prefix: str,
+) -> dict[str, Any]:
     raw_url = str(image_data_url or "").strip()
     match = _SNAPSHOT_DATA_URL_RE.match(raw_url)
     if not match:
@@ -920,8 +1011,8 @@ def save_note_snapshot(image_data_url: str) -> dict[str, Any]:
         ensure_data_dirs()
         snap_id = uuid.uuid4().hex[:16]
         filename = f"{snap_id}.{ext}"
-        target = NOTES_SNAPSHOTS_DIR / filename
-        tmp_path = NOTES_SNAPSHOTS_DIR / f".{filename}.{os.getpid()}.tmp"
+        target = snapshots_dir / filename
+        tmp_path = snapshots_dir / f".{filename}.{os.getpid()}.tmp"
         try:
             tmp_path.write_bytes(img_bytes)
             os.replace(tmp_path, target)
@@ -933,20 +1024,33 @@ def save_note_snapshot(image_data_url: str) -> dict[str, Any]:
                     pass
         return {
             "filename": filename,
-            "url": f"/api/storage/notes/snapshots/{filename}",
+            "url": f"{url_prefix}{filename}",
             "bytes": len(img_bytes),
         }
 
 
-def get_note_snapshot_path(filename: str) -> Path | None:
+def save_note_snapshot(image_data_url: str) -> dict[str, Any]:
+    """Decode and save a user note chart snapshot PNG/JPEG/WebP under `data/notes/snapshots/`."""
+    return _save_snapshot_to_dir(
+        image_data_url,
+        NOTES_SNAPSHOTS_DIR,
+        "/api/storage/notes/snapshots/",
+    )
+
+
+def _get_snapshot_path_in_dir(snapshots_dir: Path, filename: str) -> Path | None:
     clean = str(filename or "").strip()
     if not _SNAPSHOT_FILENAME_RE.match(clean):
         return None
-    snap_root = NOTES_SNAPSHOTS_DIR.resolve()
-    candidate = (NOTES_SNAPSHOTS_DIR / clean).resolve()
+    snap_root = snapshots_dir.resolve()
+    candidate = (snapshots_dir / clean).resolve()
     if snap_root not in candidate.parents or not candidate.is_file():
         return None
     return candidate
+
+
+def get_note_snapshot_path(filename: str) -> Path | None:
+    return _get_snapshot_path_in_dir(NOTES_SNAPSHOTS_DIR, filename)
 
 
 def delete_note_snapshot(filename: str) -> bool:
@@ -1139,7 +1243,7 @@ def _sanitize_chart_cards(raw_cards: Any) -> list[dict[str, Any]]:
 
 def get_chart_note_cards(symbol: str) -> dict[str, Any]:
     with _lock:
-        path = NOTES_CHART_CARDS_DIR / f"{_safe_symbol_filename(symbol)}.json"
+        path = _symbol_path(NOTES_CHART_CARDS_DIR, symbol)
         data = _read_json(path, {"symbol": symbol, "cards": []})
         return {
             "symbol": data.get("symbol", symbol),
@@ -1150,8 +1254,7 @@ def get_chart_note_cards(symbol: str) -> dict[str, Any]:
 
 def save_chart_note_cards(symbol: str, cards: list[dict[str, Any]]) -> dict[str, Any]:
     with _lock:
-        ensure_data_dirs()
-        path = NOTES_CHART_CARDS_DIR / f"{_safe_symbol_filename(symbol)}.json"
+        path = _symbol_path(NOTES_CHART_CARDS_DIR, symbol)
         old_data = _read_json(path, {"cards": []}) if path.exists() else {}
         old_snaps: set[str] = set()
         if isinstance(old_data, dict):
@@ -1534,3 +1637,1201 @@ def save_server_offset(server_name: str, offset_sec: int) -> None:
         offsets = dict(current["server_offsets"])
         offsets[clean] = next_offset
         save_terminal_settings(server_offsets=offsets)
+
+
+# ---------------- Trade Journal Storage (`data/journal/`) ----------------
+
+JOURNAL_OUTCOMES = frozenset({"win", "loss", "breakeven", "open", "planned"})
+JOURNAL_SIDES = frozenset({"BUY", "SELL", ""})
+JOURNAL_SOURCES = frozenset({"manual", "mt5", "replay", "live_demo"})
+
+
+def _opt_float(val: Any) -> float | None:
+    if val is None or val == "":
+        return None
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(num):
+        return None
+    return round(num, 8)
+
+
+def _sanitize_journal_tags(raw: Any) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in raw:
+        tag = str(item or "").strip()[:32]
+        if not tag:
+            continue
+        key = tag.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(tag)
+        if len(out) >= 16:
+            break
+    return out
+
+
+def _sanitize_journal_custom_fields(raw: Any) -> dict[str, str]:
+    if not isinstance(raw, dict):
+        return {}
+    seen: set[str] = set()
+    out: dict[str, str] = {}
+    for k, v in raw.items():
+        key = str(k or "").strip()[:64]
+        if not key:
+            continue
+        lower = key.lower()
+        if lower in seen:
+            continue
+        seen.add(lower)
+        val = str(v if v is not None else "").strip()[:240]
+        out[key] = val
+        if len(out) >= 30:
+            break
+    return out
+
+
+CUSTOM_FIELD_TYPES = frozenset({"text", "number", "select", "boolean", "date", "rating"})
+# Core trade fields (symbol, direction, outcome, open_time, close_time, entry_price, exit_price, sl_price, tp_price, pnl)
+# cannot be removed because core P&L, pips, R:R, hold duration, calendar, and equity calculations depend on them.
+REMOVABLE_BUILTIN_FIELDS = frozenset({
+    "timeframe",
+    "session",
+    "lots",
+    "pips",
+    "rr",
+    "emotion",
+    "rating",
+    "tags",
+})
+DEFAULT_HIDDEN_BUILTIN_FIELDS = ("timeframe", "session", "pips", "emotion", "rating", "tags")
+
+
+def _sanitize_hidden_builtin_fields(raw: Any) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in raw:
+        fid = str(item or "").strip().lower()[:40]
+        if not fid or fid not in REMOVABLE_BUILTIN_FIELDS:
+            continue
+        if fid in seen:
+            continue
+        seen.add(fid)
+        out.append(fid)
+        if len(out) >= 30:
+            break
+    return out
+
+
+def _sanitize_custom_field_defs(raw: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        return []
+    seen: set[str] = set()
+    out: list[dict[str, Any]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        key = str(item.get("key") or "").strip()[:64]
+        if not key:
+            continue
+        lower = key.lower()
+        if lower in seen:
+            continue
+        seen.add(lower)
+        ftype = str(item.get("type") or "text").strip().lower()
+        if ftype not in CUSTOM_FIELD_TYPES:
+            ftype = "text"
+        entry: dict[str, Any] = {"key": key, "type": ftype}
+        if ftype == "select":
+            raw_opts = item.get("options")
+            opts: list[str] = []
+            seen_opts: set[str] = set()
+            if isinstance(raw_opts, list):
+                for raw_opt in raw_opts:
+                    opt = str(raw_opt or "").strip()[:80]
+                    if not opt:
+                        continue
+                    opt_low = opt.lower()
+                    if opt_low in seen_opts:
+                        continue
+                    seen_opts.add(opt_low)
+                    opts.append(opt)
+                    if len(opts) >= 50:
+                        break
+            entry["options"] = opts
+        out.append(entry)
+        if len(out) >= 60:
+            break
+    return out
+
+
+def _normalize_journal_side(raw: Any) -> str:
+    s = str(raw or "").strip().upper()
+    return s if s in JOURNAL_SIDES else ""
+
+
+def _normalize_journal_outcome(raw: Any) -> str:
+    s = str(raw or "").strip().lower()
+    return s if s in JOURNAL_OUTCOMES else "planned"
+
+
+def _normalize_journal_source(raw: Any) -> str:
+    s = str(raw or "").strip().lower()
+    return s if s in JOURNAL_SOURCES else "manual"
+
+
+def _opt_int(val: Any) -> int | None:
+    if val is None or val == "":
+        return None
+    try:
+        num = int(val)
+    except (TypeError, ValueError):
+        return None
+    return num if num >= 0 else None
+
+
+def _opt_signed_int(val: Any, *, min_val: int = -50_400_000, max_val: int = 50_400_000) -> int | None:
+    if val is None or val == "" or isinstance(val, bool):
+        return None
+    try:
+        num = int(val)
+    except (TypeError, ValueError):
+        return None
+    return num if min_val <= num <= max_val else None
+
+
+def _compute_journal_rr(
+    side: Any,
+    entry_price: Any,
+    sl_price: Any,
+    exit_price: Any,
+    tp_price: Any,
+) -> float | None:
+    s = str(side or "").strip().upper()
+    e = _opt_float(entry_price)
+    sl = _opt_float(sl_price)
+    ex = _opt_float(exit_price)
+    tp = _opt_float(tp_price)
+    if s not in ("BUY", "SELL") or e is None or sl is None:
+        return None
+    risk = (e - sl) if s == "BUY" else (sl - e)
+    if risk <= 1e-9:
+        return None
+    target = ex if ex is not None else tp
+    if target is None:
+        return None
+    reward = (target - e) if s == "BUY" else (e - target)
+    return round(reward / risk, 2)
+
+
+def _normalize_journal_record(raw: dict[str, Any], entry_id: str) -> dict[str, Any]:
+    now_ms = int(time.time() * 1000)
+    created_at = _clamp_non_neg_int(raw.get("created_at")) or now_ms
+    updated_at = _clamp_non_neg_int(raw.get("updated_at")) or created_at
+    traded_at = _clamp_non_neg_int(raw.get("traded_at")) or created_at
+    open_time = _opt_int(raw.get("open_time"))
+    close_time = _opt_int(raw.get("close_time"))
+    digits_raw = _opt_int(raw.get("digits"))
+    digits = min(10, digits_raw) if digits_raw is not None else None
+    todos_total = _clamp_non_neg_int(raw.get("todos_total", 0))
+    todos_done = min(todos_total, _clamp_non_neg_int(raw.get("todos_done", 0)))
+    rating_raw = _clamp_non_neg_int(raw.get("rating", 0))
+    return {
+        "id": entry_id,
+        "title": str(raw.get("title") or "").strip()[:MAX_NOTE_TITLE_LEN],
+        "symbol": str(raw.get("symbol") or "").strip()[:32],
+        "timeframe": str(raw.get("timeframe") or "").strip()[:16],
+        "side": _normalize_journal_side(raw.get("side")),
+        "status": _normalize_journal_outcome(raw.get("status")),
+        "session": str(raw.get("session") or "").strip()[:32],
+        "lots": _opt_float(raw.get("lots")),
+        "entry_price": _opt_float(raw.get("entry_price")),
+        "exit_price": _opt_float(raw.get("exit_price")),
+        "sl_price": _opt_float(raw.get("sl_price")),
+        "tp_price": _opt_float(raw.get("tp_price")),
+        "pnl": _opt_float(raw.get("pnl")),
+        "rr": _opt_float(raw.get("rr")),
+        "gross_profit": _opt_float(raw.get("gross_profit")),
+        "commission": _opt_float(raw.get("commission")),
+        "swap": _opt_float(raw.get("swap")),
+        "fee": _opt_float(raw.get("fee")),
+        "pips": _opt_float(raw.get("pips")),
+        "reason": str(raw.get("reason") or "").strip()[:32],
+        "open_time": open_time,
+        "close_time": close_time,
+        "digits": digits,
+        "account_key": str(raw.get("account_key") or "").strip()[:160],
+        "account_currency": str(raw.get("account_currency") or "").strip().upper()[:12],
+        "position_id": _opt_int(raw.get("position_id")),
+        "emotion": str(raw.get("emotion") or "").strip()[:40],
+        "rating": min(5, rating_raw),
+        "tags": _sanitize_journal_tags(raw.get("tags")),
+        "custom_fields": _sanitize_journal_custom_fields(raw.get("custom_fields")),
+        "traded_at": traded_at,
+        "source": _normalize_journal_source(raw.get("source")),
+        "source_trade_id": str(raw.get("source_trade_id") or "").strip()[:64],
+        "content_html": str(raw.get("content_html") or "")[:MAX_NOTE_HTML_LEN],
+        "todos_total": todos_total,
+        "todos_done": todos_done,
+        "sl_edited": bool(raw.get("sl_edited")),
+        "tp_edited": bool(raw.get("tp_edited")),
+        "rr_edited": bool(raw.get("rr_edited")),
+        "created_at": created_at,
+        "updated_at": updated_at,
+    }
+
+
+_mt5_sltp_cache_data: dict[str, dict[str, Any]] | None = None
+_mt5_sltp_cache_path: Path | None = None
+_MT5_SLTP_MAX_ENTRIES = 2500
+
+
+def _load_mt5_sltp_cache() -> dict[str, dict[str, Any]]:
+    global _mt5_sltp_cache_data, _mt5_sltp_cache_path
+    with _lock:
+        if _mt5_sltp_cache_data is not None and _mt5_sltp_cache_path == MT5_SLTP_CACHE_FILE:
+            return _mt5_sltp_cache_data
+        raw = _read_json(MT5_SLTP_CACHE_FILE, {"positions": {}})
+        pos_raw = raw.get("positions") if isinstance(raw, dict) else {}
+        cleaned: dict[str, dict[str, Any]] = {}
+        if isinstance(pos_raw, dict):
+            for k, v in pos_raw.items():
+                if not isinstance(k, str) or not isinstance(v, dict):
+                    continue
+                cleaned[k] = {
+                    "sl": _opt_float(v.get("sl")),
+                    "tp": _opt_float(v.get("tp")),
+                    "updated_ms": _clamp_non_neg_int(v.get("updated_ms")),
+                }
+        _mt5_sltp_cache_data = cleaned
+        _mt5_sltp_cache_path = MT5_SLTP_CACHE_FILE
+        return _mt5_sltp_cache_data
+
+
+def get_mt5_sltp_cache(account_login: Any, server: Any) -> dict[int, dict[str, Any]]:
+    login_str = str(account_login or "").strip()
+    srv_str = str(server or "").strip()
+    if not login_str:
+        return {}
+    prefix = f"{login_str}|{srv_str}|"
+    with _lock:
+        cache = _load_mt5_sltp_cache()
+        out: dict[int, dict[str, Any]] = {}
+        for key, rec in cache.items():
+            if not key.startswith(prefix):
+                continue
+            pid_str = key[len(prefix):]
+            try:
+                pid = int(pid_str)
+            except ValueError:
+                continue
+            if pid > 0:
+                out[pid] = dict(rec)
+        return out
+
+
+def upsert_mt5_sltp_cache(
+    account_login: Any,
+    server: Any,
+    updates: dict[int, tuple[float | None, float | None]],
+    now_ms: int | None = None,
+) -> None:
+    login_str = str(account_login or "").strip()
+    srv_str = str(server or "").strip()
+    if not login_str or not updates:
+        return
+    ts = int(now_ms if now_ms is not None else time.time() * 1000)
+    with _lock:
+        cache = _load_mt5_sltp_cache()
+        changed = False
+        for pid, (raw_sl, raw_tp) in updates.items():
+            if not isinstance(pid, int) or pid <= 0:
+                continue
+            sl_val = _opt_float(raw_sl)
+            tp_val = _opt_float(raw_tp)
+            key = f"{login_str}|{srv_str}|{pid}"
+            prev = cache.get(key)
+            if prev is None:
+                if sl_val is None and tp_val is None:
+                    continue
+                cache[key] = {"sl": sl_val, "tp": tp_val, "updated_ms": ts}
+                changed = True
+            else:
+                if prev.get("sl") != sl_val or prev.get("tp") != tp_val:
+                    cache[key] = {"sl": sl_val, "tp": tp_val, "updated_ms": ts}
+                    changed = True
+        if not changed:
+            return
+        if len(cache) > _MT5_SLTP_MAX_ENTRIES:
+            ordered_keys = sorted(cache.keys(), key=lambda k: cache[k].get("updated_ms", 0))
+            for old_k in ordered_keys[: len(cache) - _MT5_SLTP_MAX_ENTRIES]:
+                cache.pop(old_k, None)
+        _write_json(MT5_SLTP_CACHE_FILE, {"positions": cache})
+
+
+_JOURNAL_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+DEFAULT_JOURNAL_ID = "default"
+DEFAULT_JOURNAL_NAME = "Main Journal"
+MAX_JOURNAL_NAME_LEN = 60
+
+
+def _sanitize_journal_id(raw: Any) -> str:
+    s = str(raw or "").strip()
+    return s if _JOURNAL_ID_RE.match(s) and s not in (".", "..", "snapshots", "books") else ""
+
+
+def _sanitize_journal_name(raw: Any, fallback: str = DEFAULT_JOURNAL_NAME) -> str:
+    clean = re.sub(r"\s+", " ", str(raw or "").strip())[:MAX_JOURNAL_NAME_LEN]
+    return clean or fallback
+
+
+def _journal_book_dir(journal_id: str) -> Path:
+    return JOURNAL_BOOKS_DIR / journal_id
+
+
+def _journal_index_file(journal_id: str) -> Path:
+    return _journal_book_dir(journal_id) / "index.json"
+
+
+def _journal_settings_file(journal_id: str) -> Path:
+    return _journal_book_dir(journal_id) / "settings.json"
+
+
+def _ensure_journals_initialized() -> dict[str, Any]:
+    with _lock:
+        now_ms = int(time.time() * 1000)
+
+        if JOURNAL_BOOKS_REGISTRY_FILE.exists():
+            raw = _read_json(JOURNAL_BOOKS_REGISTRY_FILE, {})
+            raw_list = raw.get("journals") if isinstance(raw, dict) else None
+            journals: list[dict[str, Any]] = []
+            seen: set[str] = set()
+            if isinstance(raw_list, list):
+                for item in raw_list:
+                    if not isinstance(item, dict):
+                        continue
+                    jid = _sanitize_journal_id(item.get("id"))
+                    if not jid or jid in seen:
+                        continue
+                    seen.add(jid)
+                    c_at = _clamp_non_neg_int(item.get("created_at")) or now_ms
+                    u_at = _clamp_non_neg_int(item.get("updated_at")) or c_at
+                    journals.append({
+                        "id": jid,
+                        "name": _sanitize_journal_name(item.get("name"), f"Journal {len(journals) + 1}"),
+                        "created_at": c_at,
+                        "updated_at": u_at,
+                    })
+            if journals:
+                active_id = _sanitize_journal_id(raw.get("active_journal_id") if isinstance(raw, dict) else "")
+                if active_id not in seen:
+                    active_id = journals[0]["id"]
+                    _write_json(
+                        JOURNAL_BOOKS_REGISTRY_FILE,
+                        {"active_journal_id": active_id, "journals": journals},
+                    )
+                return {"active_journal_id": active_id, "journals": journals}
+
+        # Migrate legacy single-journal files into `data/journal/books/default/`.
+        default_dir = _journal_book_dir(DEFAULT_JOURNAL_ID)
+        default_dir.mkdir(parents=True, exist_ok=True)
+
+        if JOURNAL_INDEX_FILE.exists() and not _journal_index_file(DEFAULT_JOURNAL_ID).exists():
+            shutil.move(str(JOURNAL_INDEX_FILE), str(_journal_index_file(DEFAULT_JOURNAL_ID)))
+        elif not _journal_index_file(DEFAULT_JOURNAL_ID).exists():
+            _write_json(_journal_index_file(DEFAULT_JOURNAL_ID), {"entries": []})
+
+        if JOURNAL_SETTINGS_FILE.exists() and not _journal_settings_file(DEFAULT_JOURNAL_ID).exists():
+            shutil.move(str(JOURNAL_SETTINGS_FILE), str(_journal_settings_file(DEFAULT_JOURNAL_ID)))
+        elif not _journal_settings_file(DEFAULT_JOURNAL_ID).exists():
+            _write_json(
+                _journal_settings_file(DEFAULT_JOURNAL_ID),
+                {"last_account_key": "", "accounts": {}},
+            )
+
+        for legacy_file in list(JOURNAL_DIR.glob("*.json")):
+            if legacy_file.name in ("index.json", "settings.json", "journals.json"):
+                continue
+            eid = _sanitize_note_id(legacy_file.stem)
+            if not eid:
+                continue
+            dest = default_dir / legacy_file.name
+            if not dest.exists():
+                shutil.move(str(legacy_file), str(dest))
+
+        registry = {
+            "active_journal_id": DEFAULT_JOURNAL_ID,
+            "journals": [
+                {
+                    "id": DEFAULT_JOURNAL_ID,
+                    "name": DEFAULT_JOURNAL_NAME,
+                    "created_at": now_ms,
+                    "updated_at": now_ms,
+                }
+            ],
+        }
+        _write_json(JOURNAL_BOOKS_REGISTRY_FILE, registry)
+        return registry
+
+
+def _resolve_journal_id(journal_id: str | None = None) -> str:
+    reg = _ensure_journals_initialized()
+    if journal_id is None or not str(journal_id).strip():
+        return reg["active_journal_id"]
+    jid = _sanitize_journal_id(journal_id)
+    if not jid or not any(j["id"] == jid for j in reg["journals"]):
+        raise ValueError("Journal not found")
+    return jid
+
+
+def _all_journal_scan_dirs(*, ignore_journal_id: str = "", ignore_entry_id: str = "") -> tuple[tuple[Path, str, bool], ...]:
+    reg = _ensure_journals_initialized()
+    dirs: list[tuple[Path, str, bool]] = []
+    for j in reg["journals"]:
+        jid = j["id"]
+        skip_stem = ignore_entry_id if (not ignore_journal_id or jid == ignore_journal_id) else ""
+        dirs.append((_journal_book_dir(jid), skip_stem, True))
+    return tuple(dirs)
+
+
+def _journal_entry_count(journal_id: str) -> int:
+    items = _read_journal_index(journal_id)
+    return sum(1 for item in items if isinstance(item, dict) and _sanitize_note_id(item.get("id")))
+
+
+def _format_journals_response(reg: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "active_journal_id": reg["active_journal_id"],
+        "journals": [
+            {
+                **j,
+                "entry_count": _journal_entry_count(j["id"]),
+            }
+            for j in reg["journals"]
+        ],
+    }
+
+
+def list_journals() -> dict[str, Any]:
+    with _lock:
+        reg = _ensure_journals_initialized()
+        return _format_journals_response(reg)
+
+
+def create_journal(name: str, *, activate: bool = True) -> dict[str, Any]:
+    with _lock:
+        reg = _ensure_journals_initialized()
+        now_ms = int(time.time() * 1000)
+        existing_ids = {j["id"] for j in reg["journals"]}
+        jid = uuid.uuid4().hex[:12]
+        while jid in existing_ids:
+            jid = uuid.uuid4().hex[:12]
+        fallback_name = f"Journal {len(reg['journals']) + 1}"
+        clean_name = _sanitize_journal_name(name, fallback_name)
+        book_dir = _journal_book_dir(jid)
+        book_dir.mkdir(parents=True, exist_ok=True)
+        _write_json(_journal_index_file(jid), {"entries": []})
+        _write_json(
+            _journal_settings_file(jid),
+            {
+                "last_account_key": "",
+                "accounts": {},
+                "hidden_builtin_fields": list(DEFAULT_HIDDEN_BUILTIN_FIELDS),
+                "custom_field_defs": [],
+                "journal_timezone": "local",
+            },
+        )
+
+        new_journal = {
+            "id": jid,
+            "name": clean_name,
+            "created_at": now_ms,
+            "updated_at": now_ms,
+        }
+        journals = [*reg["journals"], new_journal]
+        active_id = jid if activate else reg["active_journal_id"]
+        next_reg = {"active_journal_id": active_id, "journals": journals}
+        _write_json(JOURNAL_BOOKS_REGISTRY_FILE, next_reg)
+        resp = _format_journals_response(next_reg)
+        resp["journal"] = {**new_journal, "entry_count": 0}
+        return resp
+
+
+def rename_journal(journal_id: str, name: str) -> dict[str, Any] | None:
+    with _lock:
+        reg = _ensure_journals_initialized()
+        jid = _sanitize_journal_id(journal_id)
+        if not jid:
+            return None
+        now_ms = int(time.time() * 1000)
+        target = None
+        journals: list[dict[str, Any]] = []
+        for j in reg["journals"]:
+            if j["id"] == jid:
+                updated = {
+                    **j,
+                    "name": _sanitize_journal_name(name, j["name"]),
+                    "updated_at": now_ms,
+                }
+                target = updated
+                journals.append(updated)
+            else:
+                journals.append(j)
+        if target is None:
+            return None
+        next_reg = {"active_journal_id": reg["active_journal_id"], "journals": journals}
+        _write_json(JOURNAL_BOOKS_REGISTRY_FILE, next_reg)
+        resp = _format_journals_response(next_reg)
+        resp["journal"] = {**target, "entry_count": _journal_entry_count(jid)}
+        return resp
+
+
+def set_active_journal(journal_id: str) -> dict[str, Any] | None:
+    with _lock:
+        reg = _ensure_journals_initialized()
+        jid = _sanitize_journal_id(journal_id)
+        if not jid or not any(j["id"] == jid for j in reg["journals"]):
+            return None
+        next_reg = {"active_journal_id": jid, "journals": reg["journals"]}
+        _write_json(JOURNAL_BOOKS_REGISTRY_FILE, next_reg)
+        return _format_journals_response(next_reg)
+
+
+def delete_journal(journal_id: str) -> tuple[bool, str, dict[str, Any] | None]:
+    with _lock:
+        reg = _ensure_journals_initialized()
+        jid = _sanitize_journal_id(journal_id)
+        if not jid or not any(j["id"] == jid for j in reg["journals"]):
+            return False, "Journal not found", None
+        if len(reg["journals"]) <= 1:
+            return False, "Cannot delete the only remaining journal. Create a new journal first.", None
+
+        book_dir = _journal_book_dir(jid)
+        removed_snaps: set[str] = set()
+        if book_dir.is_dir():
+            for path in book_dir.glob("*.json"):
+                if path.name in ("index.json", "settings.json"):
+                    continue
+                try:
+                    body = json.loads(path.read_text(encoding="utf-8"))
+                    if isinstance(body, dict):
+                        removed_snaps.update(
+                            _extract_snapshot_filenames(
+                                str(body.get("content_html", "") or ""),
+                                _JOURNAL_SNAPSHOT_SRC_RE,
+                            )
+                        )
+                except (OSError, ValueError):
+                    pass
+            shutil.rmtree(book_dir, ignore_errors=True)
+
+        remaining = [j for j in reg["journals"] if j["id"] != jid]
+        next_active = reg["active_journal_id"]
+        if next_active == jid or not any(j["id"] == next_active for j in remaining):
+            next_active = remaining[0]["id"]
+        next_reg = {"active_journal_id": next_active, "journals": remaining}
+        _write_json(JOURNAL_BOOKS_REGISTRY_FILE, next_reg)
+
+        _prune_unused_snapshots_in_dirs(
+            removed_snaps,
+            JOURNAL_SNAPSHOTS_DIR,
+            "/api/storage/journal/snapshots/",
+            _all_journal_scan_dirs(),
+        )
+        return True, "", _format_journals_response(next_reg)
+
+
+def _touch_journal_updated(journal_id: str, now_ms: int | None = None) -> None:
+    reg = _ensure_journals_initialized()
+    ts = int(now_ms if now_ms is not None else time.time() * 1000)
+    changed = False
+    journals: list[dict[str, Any]] = []
+    for j in reg["journals"]:
+        if j["id"] == journal_id:
+            if j.get("updated_at") != ts:
+                journals.append({**j, "updated_at": ts})
+                changed = True
+            else:
+                journals.append(j)
+        else:
+            journals.append(j)
+    if changed:
+        _write_json(
+            JOURNAL_BOOKS_REGISTRY_FILE,
+            {"active_journal_id": reg["active_journal_id"], "journals": journals},
+        )
+
+
+def _read_journal_index(journal_id: str | None = None) -> list[dict[str, Any]]:
+    jid = _resolve_journal_id(journal_id)
+    data = _read_json(_journal_index_file(jid), {"entries": []})
+    items = data.get("entries", []) if isinstance(data, dict) else []
+    return list(items) if isinstance(items, list) else []
+
+
+def _write_journal_index(items: list[dict[str, Any]], journal_id: str | None = None) -> None:
+    jid = _resolve_journal_id(journal_id)
+    _write_json(_journal_index_file(jid), {"entries": items})
+
+
+def _journal_meta_from_full(full: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in full.items() if k != "content_html"}
+
+
+def list_journal_entries(journal_id: str | None = None) -> list[dict[str, Any]]:
+    """Load all trade journal entries from local user storage for the selected journal."""
+    with _lock:
+        jid = _resolve_journal_id(journal_id)
+        book_dir = _journal_book_dir(jid)
+        items = _read_journal_index(jid)
+        result: list[dict[str, Any]] = []
+        for meta in items:
+            if not isinstance(meta, dict):
+                continue
+            eid = _sanitize_note_id(meta.get("id"))
+            if not eid:
+                continue
+            entry_path = book_dir / f"{eid}.json"
+            body = _read_json(entry_path, {})
+            if not isinstance(body, dict):
+                body = {}
+            merged = {**meta, **body}
+            result.append(_normalize_journal_record(merged, eid))
+        result.sort(key=lambda e: (e.get("traded_at", 0), e.get("updated_at", 0)), reverse=True)
+        return result
+
+
+def save_journal_entry(payload: dict[str, Any], *, journal_id: str | None = None) -> dict[str, Any]:
+    """Create or update a trade journal entry inside the selected journal."""
+    with _lock:
+        jid = _resolve_journal_id(journal_id)
+        book_dir = _journal_book_dir(jid)
+        book_dir.mkdir(parents=True, exist_ok=True)
+        now_ms = int(time.time() * 1000)
+        items = _read_journal_index(jid)
+        eid = _sanitize_note_id(payload.get("id")) or uuid.uuid4().hex[:12]
+
+        existing_idx = next(
+            (i for i, item in enumerate(items) if isinstance(item, dict) and item.get("id") == eid),
+            None,
+        )
+        existing_meta = items[existing_idx] if existing_idx is not None else {}
+        created_at = _clamp_non_neg_int(existing_meta.get("created_at")) or now_ms
+
+        entry_file = book_dir / f"{eid}.json"
+        old_body = _read_json(entry_file, {}) if entry_file.exists() else {}
+        old_html = str(old_body.get("content_html", "") or "") if isinstance(old_body, dict) else ""
+        prev_rec = {
+            **(existing_meta if isinstance(existing_meta, dict) else {}),
+            **(old_body if isinstance(old_body, dict) else {}),
+        }
+        has_prev = existing_idx is not None or entry_file.exists()
+        sl_edited = bool(prev_rec.get("sl_edited"))
+        tp_edited = bool(prev_rec.get("tp_edited"))
+        rr_edited = bool(prev_rec.get("rr_edited"))
+        if has_prev:
+            if _opt_float(payload.get("sl_price")) != _opt_float(prev_rec.get("sl_price")):
+                sl_edited = True
+            if _opt_float(payload.get("tp_price")) != _opt_float(prev_rec.get("tp_price")):
+                tp_edited = True
+            if _opt_float(payload.get("rr")) != _opt_float(prev_rec.get("rr")) or sl_edited:
+                rr_edited = True
+        else:
+            if _opt_float(payload.get("sl_price")) is not None:
+                sl_edited = True
+            if _opt_float(payload.get("tp_price")) is not None:
+                tp_edited = True
+            if _opt_float(payload.get("rr")) is not None:
+                rr_edited = True
+
+        normalized = _normalize_journal_record(
+            {
+                **payload,
+                "sl_edited": sl_edited,
+                "tp_edited": tp_edited,
+                "rr_edited": rr_edited,
+                "created_at": created_at,
+                "updated_at": now_ms,
+            },
+            eid,
+        )
+        _write_json(entry_file, normalized)
+
+        meta = _journal_meta_from_full(normalized)
+        if existing_idx is not None:
+            items[existing_idx] = meta
+        else:
+            items.append(meta)
+        items.sort(
+            key=lambda e: (_clamp_non_neg_int(e.get("traded_at")), _clamp_non_neg_int(e.get("updated_at"))),
+            reverse=True,
+        )
+        _write_journal_index(items, jid)
+        _touch_journal_updated(jid, now_ms)
+
+        removed_snaps = (
+            _extract_snapshot_filenames(old_html, _JOURNAL_SNAPSHOT_SRC_RE)
+            - _extract_snapshot_filenames(normalized["content_html"], _JOURNAL_SNAPSHOT_SRC_RE)
+        )
+        _prune_unused_snapshots_in_dirs(
+            removed_snaps,
+            JOURNAL_SNAPSHOTS_DIR,
+            "/api/storage/journal/snapshots/",
+            _all_journal_scan_dirs(ignore_journal_id=jid, ignore_entry_id=eid),
+        )
+        return normalized
+
+
+def delete_journal_entry(entry_id: str, *, journal_id: str | None = None) -> bool:
+    """Delete a trade journal entry from the selected journal."""
+    with _lock:
+        jid = _resolve_journal_id(journal_id)
+        book_dir = _journal_book_dir(jid)
+        eid = _sanitize_note_id(entry_id)
+        if not eid:
+            return False
+        items = _read_journal_index(jid)
+        filtered = [item for item in items if not isinstance(item, dict) or item.get("id") != eid]
+        deleted = len(filtered) != len(items)
+        if deleted:
+            _write_journal_index(filtered, jid)
+            _touch_journal_updated(jid)
+        entry_path = book_dir / f"{eid}.json"
+        old_snaps: set[str] = set()
+        if entry_path.exists():
+            old_body = _read_json(entry_path, {})
+            if isinstance(old_body, dict):
+                old_snaps = _extract_snapshot_filenames(
+                    str(old_body.get("content_html", "") or ""),
+                    _JOURNAL_SNAPSHOT_SRC_RE,
+                )
+            entry_path.unlink()
+            deleted = True
+        _prune_unused_snapshots_in_dirs(
+            old_snaps,
+            JOURNAL_SNAPSHOTS_DIR,
+            "/api/storage/journal/snapshots/",
+            _all_journal_scan_dirs(ignore_journal_id=jid, ignore_entry_id=eid),
+        )
+        return deleted
+
+
+def save_journal_snapshot(image_data_url: str) -> dict[str, Any]:
+    """Decode and save a trade journal snapshot PNG/JPEG/WebP under `data/journal/snapshots/`."""
+    return _save_snapshot_to_dir(
+        image_data_url,
+        JOURNAL_SNAPSHOTS_DIR,
+        "/api/storage/journal/snapshots/",
+    )
+
+
+def get_journal_snapshot_path(filename: str) -> Path | None:
+    return _get_snapshot_path_in_dir(JOURNAL_SNAPSHOTS_DIR, filename)
+
+
+def delete_journal_snapshot(filename: str) -> bool:
+    clean = str(filename or "").strip()
+    if not _SNAPSHOT_FILENAME_RE.match(clean):
+        return False
+    with _lock:
+        scan_dirs = tuple(d for d, _, _ in _all_journal_scan_dirs())
+        if _is_snapshot_referenced_in_dirs(
+            clean,
+            "/api/storage/journal/snapshots/",
+            scan_dirs,
+        ):
+            return False
+        path = get_journal_snapshot_path(clean)
+        if not path:
+            return False
+        path.unlink()
+        return True
+
+
+_TZ_OFFSET_RE = re.compile(r"^([+-])(\d{1,2})(?::?(\d{2}))?$")
+_TZ_IANA_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+)+$")
+
+
+def _sanitize_journal_timezone(raw: Any) -> str:
+    val = str(raw or "").strip()[:64]
+    if not val:
+        return "local"
+    low = val.lower()
+    if low in ("local", "system"):
+        return "local"
+    if low in ("broker", "server", "mt5"):
+        return "broker"
+    if low in ("utc", "gmt", "z", "etc/utc", "etc/gmt"):
+        return "Etc/UTC"
+    m = _TZ_OFFSET_RE.match(val)
+    if m:
+        sign, hh_s, mm_s = m.group(1), m.group(2), m.group(3) or "00"
+        hh, mm = int(hh_s), int(mm_s)
+        if mm < 60 and hh * 60 + mm <= 14 * 60:
+            if hh == 0 and mm == 0:
+                return "+00:00"
+            return f"{sign}{hh:02d}:{mm:02d}"
+        return "local"
+    if _TZ_IANA_RE.match(val):
+        return val
+    return "local"
+
+
+def _normalize_account_config(raw: Any, key: str) -> dict[str, Any]:
+    d = raw if isinstance(raw, dict) else {}
+    end_mode = "custom" if str(d.get("end_mode") or "").lower() == "custom" else "present"
+    start_entry_id = str(d.get("start_entry_id") or "").strip()[:64] or None
+    start_entry_time_ms = _opt_int(d.get("start_entry_time_ms")) if start_entry_id else None
+    start_entry_label = (
+        (str(d.get("start_entry_label") or "").strip()[:120] or None) if start_entry_id else None
+    )
+    return {
+        "account_key": key[:160],
+        "broker_name": str(d.get("broker_name") or "").strip()[:64],
+        "account_login": _opt_int(d.get("account_login")),
+        "server": str(d.get("server") or "").strip()[:120],
+        "broker_offset_ms": _opt_signed_int(d.get("broker_offset_ms")),
+        "account_currency": str(d.get("account_currency") or "USD").strip().upper()[:12] or "USD",
+        "account_balance": _opt_float(d.get("account_balance")),
+        "account_equity": _opt_float(d.get("account_equity")),
+        "start_date_ms": _opt_int(d.get("start_date_ms")),
+        "start_entry_id": start_entry_id,
+        "start_entry_time_ms": start_entry_time_ms,
+        "start_entry_label": start_entry_label,
+        "end_mode": end_mode,
+        "end_date_ms": _opt_int(d.get("end_date_ms")),
+        "last_synced_at": _opt_int(d.get("last_synced_at")),
+    }
+
+
+def get_journal_settings(journal_id: str | None = None) -> dict[str, Any]:
+    with _lock:
+        jid = _resolve_journal_id(journal_id)
+        raw = _read_json(
+            _journal_settings_file(jid),
+            {
+                "last_account_key": "",
+                "accounts": {},
+                "hidden_builtin_fields": list(DEFAULT_HIDDEN_BUILTIN_FIELDS),
+                "custom_field_defs": [],
+                "journal_timezone": "local",
+            },
+        )
+        if not isinstance(raw, dict):
+            raw = {}
+        raw_accounts = raw.get("accounts") if isinstance(raw.get("accounts"), dict) else {}
+        accounts = {
+            str(k).strip()[:160]: _normalize_account_config(v, str(k).strip()[:160])
+            for k, v in raw_accounts.items()
+            if str(k).strip()
+        }
+        raw_hidden = (
+            raw.get("hidden_builtin_fields")
+            if "hidden_builtin_fields" in raw
+            else list(DEFAULT_HIDDEN_BUILTIN_FIELDS)
+        )
+        return {
+            "last_account_key": str(raw.get("last_account_key") or "").strip()[:160],
+            "accounts": accounts,
+            "hidden_builtin_fields": _sanitize_hidden_builtin_fields(raw_hidden),
+            "custom_field_defs": _sanitize_custom_field_defs(raw.get("custom_field_defs")),
+            "journal_timezone": _sanitize_journal_timezone(raw.get("journal_timezone")),
+        }
+
+
+def save_journal_settings(
+    *,
+    last_account_key: str | None = None,
+    account_config: dict[str, Any] | None = None,
+    hidden_builtin_fields: list[str] | None = None,
+    custom_field_defs: list[dict[str, Any]] | None = None,
+    journal_timezone: str | None = None,
+    journal_id: str | None = None,
+) -> dict[str, Any]:
+    with _lock:
+        jid = _resolve_journal_id(journal_id)
+        current = get_journal_settings(jid)
+        accounts = dict(current["accounts"])
+        next_last = current["last_account_key"]
+        if last_account_key is not None:
+            next_last = str(last_account_key).strip()[:160]
+        if isinstance(account_config, dict):
+            akey = str(account_config.get("account_key") or "").strip()[:160]
+            if akey:
+                prev = accounts.get(akey, {})
+                merged = {**prev, **account_config, "account_key": akey}
+                accounts[akey] = _normalize_account_config(merged, akey)
+                if not next_last:
+                    next_last = akey
+        next_hidden = (
+            _sanitize_hidden_builtin_fields(hidden_builtin_fields)
+            if hidden_builtin_fields is not None
+            else current["hidden_builtin_fields"]
+        )
+        next_defs = (
+            _sanitize_custom_field_defs(custom_field_defs)
+            if custom_field_defs is not None
+            else current["custom_field_defs"]
+        )
+        next_tz = (
+            _sanitize_journal_timezone(journal_timezone)
+            if journal_timezone is not None
+            else current["journal_timezone"]
+        )
+        payload = {
+            "last_account_key": next_last,
+            "accounts": accounts,
+            "hidden_builtin_fields": next_hidden,
+            "custom_field_defs": next_defs,
+            "journal_timezone": next_tz,
+        }
+        _write_json(_journal_settings_file(jid), payload)
+        return payload
+
+
+def _has_user_journal_annotations(entry: dict[str, Any]) -> bool:
+    if str(entry.get("emotion") or "").strip():
+        return True
+    if int(entry.get("rating") or 0) > 0:
+        return True
+    if int(entry.get("todos_total") or 0) > 0:
+        return True
+    if entry.get("custom_fields"):
+        return True
+    if any(tag != "MT5" for tag in entry.get("tags", [])):
+        return True
+    if entry.get("sl_edited") or entry.get("tp_edited") or entry.get("rr_edited"):
+        return True
+    html = str(entry.get("content_html") or "").strip()
+    if html and not re.fullmatch(r"<p><strong>Synced from MT5</strong> \([^<>]*\)</p>", html):
+        return True
+    return False
+
+
+def bulk_sync_mt5_journal_entries(
+    account_key: str,
+    trades: list[dict[str, Any]],
+    *,
+    prune_stale_open: bool = False,
+    journal_id: str | None = None,
+) -> dict[str, Any]:
+    """Atomically upsert MT5 trades for an account while preserving user notes, ratings, and tags."""
+    with _lock:
+        jid = _resolve_journal_id(journal_id)
+        book_dir = _journal_book_dir(jid)
+        book_dir.mkdir(parents=True, exist_ok=True)
+        clean_acct = str(account_key or "").strip()[:160]
+        if not clean_acct:
+            return {"entries": list_journal_entries(jid), "created": 0, "updated": 0}
+
+        now_ms = int(time.time() * 1000)
+        items = _read_journal_index(jid)
+
+        # Load full bodies indexed by id and source_trade_id for this account.
+        by_id: dict[str, dict[str, Any]] = {}
+        by_source_id: dict[str, dict[str, Any]] = {}
+        open_by_pos_id: dict[int, dict[str, Any]] = {}
+
+        for meta in items:
+            if not isinstance(meta, dict):
+                continue
+            eid = _sanitize_note_id(meta.get("id"))
+            if not eid:
+                continue
+            epath = book_dir / f"{eid}.json"
+            body = _read_json(epath, {})
+            if not isinstance(body, dict):
+                body = {}
+            full = _normalize_journal_record({**meta, **body}, eid)
+            by_id[eid] = full
+            if full.get("account_key") == clean_acct and full.get("source_trade_id"):
+                sid = full["source_trade_id"]
+                by_source_id[sid] = full
+                if full.get("status") == "open" and sid.startswith("mt5:pos-"):
+                    pid = full.get("position_id")
+                    if pid is None:
+                        try:
+                            pid = int(sid.split("mt5:pos-", 1)[1])
+                        except (ValueError, IndexError):
+                            pid = None
+                    if pid is not None:
+                        open_by_pos_id[pid] = full
+
+        incoming_open_ids = {
+            str(tr.get("source_trade_id") or "").strip()
+            for tr in trades
+            if isinstance(tr, dict) and str(tr.get("status") or "").lower() == "open"
+        }
+
+        created_count = 0
+        updated_count = 0
+        transitioned_open_ids: set[str] = set()
+
+        for raw_tr in trades:
+            if not isinstance(raw_tr, dict):
+                continue
+            src_id = str(raw_tr.get("source_trade_id") or "").strip()[:64]
+            if not src_id:
+                continue
+
+            existing = by_source_id.get(src_id)
+            if existing is None and src_id.startswith("mt5:deal-"):
+                pid = _opt_int(raw_tr.get("position_id"))
+                if pid is not None and f"mt5:pos-{pid}" not in incoming_open_ids:
+                    candidate_open = open_by_pos_id.get(pid)
+                    if candidate_open is not None and candidate_open["id"] not in transitioned_open_ids:
+                        existing = candidate_open
+                        transitioned_open_ids.add(candidate_open["id"])
+                        open_by_pos_id.pop(pid, None)
+
+            if existing is not None:
+                # Merge authoritative broker execution metrics while preserving user notes/tags/ratings.
+                old_snapshot = dict(existing)
+                merged = dict(existing)
+                merged["source"] = "mt5"
+                merged["source_trade_id"] = src_id
+                merged["account_key"] = clean_acct
+                for fld in (
+                    "symbol",
+                    "side",
+                    "status",
+                    "lots",
+                    "entry_price",
+                    "exit_price",
+                    "pnl",
+                    "gross_profit",
+                    "commission",
+                    "swap",
+                    "fee",
+                    "pips",
+                    "open_time",
+                    "close_time",
+                    "traded_at",
+                    "digits",
+                    "account_currency",
+                    "reason",
+                    "position_id",
+                ):
+                    if fld in raw_tr:
+                        merged[fld] = raw_tr[fld]
+
+                # Fill optional fields unless user explicitly edited them; mirror open-position clearings too.
+                was_open = existing.get("status") == "open"
+                is_now_open = str(merged.get("status") or "").lower() == "open"
+                sl_user_locked = bool(merged.get("sl_edited"))
+                tp_user_locked = bool(merged.get("tp_edited"))
+                rr_user_locked = bool(merged.get("rr_edited"))
+
+                if not sl_user_locked:
+                    if raw_tr.get("sl_price") is not None:
+                        merged["sl_price"] = raw_tr.get("sl_price")
+                    elif was_open and is_now_open:
+                        merged["sl_price"] = None
+                if not tp_user_locked:
+                    if raw_tr.get("tp_price") is not None:
+                        merged["tp_price"] = raw_tr.get("tp_price")
+                    elif was_open and is_now_open:
+                        merged["tp_price"] = None
+
+                sl_or_tp_changed = (
+                    _opt_float(merged.get("sl_price")) != _opt_float(old_snapshot.get("sl_price"))
+                    or _opt_float(merged.get("tp_price")) != _opt_float(old_snapshot.get("tp_price"))
+                )
+                if not rr_user_locked:
+                    if raw_tr.get("rr") is not None and (merged.get("rr") is None or was_open or sl_or_tp_changed) and not sl_user_locked:
+                        merged["rr"] = raw_tr.get("rr")
+                    elif merged.get("rr") is None or sl_or_tp_changed or was_open:
+                        recomputed_rr = _compute_journal_rr(
+                            merged.get("side"),
+                            merged.get("entry_price"),
+                            merged.get("sl_price"),
+                            merged.get("exit_price"),
+                            merged.get("tp_price"),
+                        )
+                        if recomputed_rr is not None or (was_open and is_now_open):
+                            merged["rr"] = recomputed_rr
+                elif was_open and sl_user_locked and merged.get("exit_price") is not None and merged.get("status") != "open":
+                    # Trade just closed after user entered custom SL while open: compute realized R:R from their custom SL & close price.
+                    recomputed_rr = _compute_journal_rr(
+                        merged.get("side"),
+                        merged.get("entry_price"),
+                        merged.get("sl_price"),
+                        merged.get("exit_price"),
+                        merged.get("tp_price"),
+                    )
+                    if recomputed_rr is not None:
+                        merged["rr"] = recomputed_rr
+                if not str(merged.get("session") or "").strip() and raw_tr.get("session"):
+                    merged["session"] = raw_tr.get("session")
+                if not str(merged.get("title") or "").strip() and raw_tr.get("title"):
+                    merged["title"] = raw_tr.get("title")
+                if not merged.get("tags") and raw_tr.get("tags"):
+                    merged["tags"] = raw_tr.get("tags")
+
+                normalized = _normalize_journal_record(
+                    {**merged, "created_at": existing["created_at"], "updated_at": existing["updated_at"]},
+                    existing["id"],
+                )
+                comparable_old = {k: v for k, v in old_snapshot.items() if k != "updated_at"}
+                comparable_new = {k: v for k, v in normalized.items() if k != "updated_at"}
+                if comparable_old != comparable_new:
+                    normalized["updated_at"] = now_ms
+                    _write_json(book_dir / f"{normalized['id']}.json", normalized)
+                    by_id[normalized["id"]] = normalized
+                    by_source_id[src_id] = normalized
+                    updated_count += 1
+            else:
+                new_id = uuid.uuid4().hex[:12]
+                normalized = _normalize_journal_record(
+                    {
+                        **raw_tr,
+                        "account_key": clean_acct,
+                        "source": "mt5",
+                        "source_trade_id": src_id,
+                        "created_at": now_ms,
+                        "updated_at": now_ms,
+                    },
+                    new_id,
+                )
+                _write_json(book_dir / f"{new_id}.json", normalized)
+                by_id[new_id] = normalized
+                by_source_id[src_id] = normalized
+                created_count += 1
+
+        pruned = False
+        if prune_stale_open:
+            for eid, entry in list(by_id.items()):
+                if (
+                    entry.get("account_key") == clean_acct
+                    and entry.get("status") == "open"
+                    and str(entry.get("source_trade_id") or "").startswith("mt5:pos-")
+                    and entry.get("source_trade_id") not in incoming_open_ids
+                    and not _has_user_journal_annotations(entry)
+                ):
+                    pruned = True
+                    by_id.pop(eid, None)
+                    ep = book_dir / f"{eid}.json"
+                    if ep.exists():
+                        try:
+                            ep.unlink()
+                        except OSError:
+                            pass
+
+        all_entries = sorted(
+            by_id.values(),
+            key=lambda e: (e.get("traded_at", 0), e.get("updated_at", 0)),
+            reverse=True,
+        )
+        if created_count or updated_count or pruned:
+            _write_journal_index([_journal_meta_from_full(e) for e in all_entries], jid)
+            _touch_journal_updated(jid, now_ms)
+
+        return {"entries": all_entries, "created": created_count, "updated": updated_count}

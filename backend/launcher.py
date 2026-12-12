@@ -12,7 +12,7 @@ import urllib.request
 import webbrowser
 from pathlib import Path
 
-from config import DATA_DIR, ROOT_DIR, load_config
+from config import RUNTIME_DIR, ROOT_DIR, load_config
 from updater import RESTART_FLAG_FILE, apply_pending_update, record_dependency_hashes
 
 try:
@@ -23,7 +23,7 @@ except ImportError:
 ROOT = ROOT_DIR
 BACKEND_DIR = ROOT / "backend"
 FRONTEND_DIR = ROOT / "frontend"
-PID_FILE = DATA_DIR / ".running_pids.json"
+PID_FILE = RUNTIME_DIR / ".running_pids.json"
 VENV_PYTHON = BACKEND_DIR / ".venv" / "Scripts" / "python.exe"
 
 
@@ -217,7 +217,7 @@ def main() -> int:
         frontend_proc: subprocess.Popen | None = None
 
         def write_pids() -> None:
-            DATA_DIR.mkdir(parents=True, exist_ok=True)
+            RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
             PID_FILE.write_text(
                 json.dumps({
                     "launcher_pid": os.getpid(),

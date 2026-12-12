@@ -3,7 +3,7 @@ import type { BrokerSymbolSpec } from './api';
 export interface InstrumentSpec {
   symbol: string;
   cleanSymbol: string;
-  assetClass: 'forex' | 'metal' | 'crypto' | 'index' | 'energy' | 'cfd';
+  assetClass: 'forex' | 'metal' | 'crypto' | 'index' | 'energy' | 'commodity' | 'stock' | 'cfd';
   digits: number;
   point: number;
   pipSize: number;
@@ -25,8 +25,11 @@ export interface InstrumentSpec {
 
 const KNOWN_FIAT = new Set([
   'USD', 'EUR', 'GBP', 'JPY', 'CHF', 'CAD', 'AUD', 'NZD',
-  'SGD', 'HKD', 'NOK', 'SEK', 'ZAR', 'MXN', 'TRY', 'CNH', 'PLN',
+  'SGD', 'HKD', 'NOK', 'SEK', 'ZAR', 'MXN', 'TRY', 'CNH', 'CNY', 'PLN',
+  'HUF', 'CZK', 'DKK', 'ILS', 'THB', 'KRW', 'TWD', 'INR', 'BRL', 'CLP', 'RON', 'BGN',
 ]);
+
+const PIP_HUNDREDTH_FX_QUOTES = new Set(['JPY', 'HUF']);
 
 const FALLBACK_USD_PER_UNIT: Record<string, number> = {
   USD: 1,
@@ -51,17 +54,42 @@ const FALLBACK_USD_PER_UNIT: Record<string, number> = {
 const INDEX_SPECS: Record<string, { quote: string; digits: number; pipSize: number; contractSize: number }> = {
   US500: { quote: 'USD', digits: 2, pipSize: 1, contractSize: 1 },
   SPX500: { quote: 'USD', digits: 2, pipSize: 1, contractSize: 1 },
+  SP500: { quote: 'USD', digits: 2, pipSize: 1, contractSize: 1 },
   US30: { quote: 'USD', digits: 2, pipSize: 1, contractSize: 1 },
+  DJ30: { quote: 'USD', digits: 2, pipSize: 1, contractSize: 1 },
+  WS30: { quote: 'USD', digits: 2, pipSize: 1, contractSize: 1 },
   NAS100: { quote: 'USD', digits: 2, pipSize: 1, contractSize: 1 },
   USTEC: { quote: 'USD', digits: 2, pipSize: 1, contractSize: 1 },
+  US100: { quote: 'USD', digits: 2, pipSize: 1, contractSize: 1 },
   US2000: { quote: 'USD', digits: 2, pipSize: 1, contractSize: 1 },
+  RUS2000: { quote: 'USD', digits: 2, pipSize: 1, contractSize: 1 },
   GER40: { quote: 'EUR', digits: 2, pipSize: 1, contractSize: 1 },
   DE40: { quote: 'EUR', digits: 2, pipSize: 1, contractSize: 1 },
+  DAX40: { quote: 'EUR', digits: 2, pipSize: 1, contractSize: 1 },
   EU50: { quote: 'EUR', digits: 2, pipSize: 1, contractSize: 1 },
+  EUSTX50: { quote: 'EUR', digits: 2, pipSize: 1, contractSize: 1 },
   FRA40: { quote: 'EUR', digits: 2, pipSize: 1, contractSize: 1 },
+  CAC40: { quote: 'EUR', digits: 2, pipSize: 1, contractSize: 1 },
   UK100: { quote: 'GBP', digits: 2, pipSize: 1, contractSize: 1 },
+  FTSE100: { quote: 'GBP', digits: 2, pipSize: 1, contractSize: 1 },
+  ESP35: { quote: 'EUR', digits: 1, pipSize: 1, contractSize: 1 },
+  ITA40: { quote: 'EUR', digits: 1, pipSize: 1, contractSize: 1 },
+  NETH25: { quote: 'EUR', digits: 2, pipSize: 1, contractSize: 1 },
+  SWI20: { quote: 'CHF', digits: 2, pipSize: 1, contractSize: 1 },
+  NOR25: { quote: 'NOK', digits: 2, pipSize: 1, contractSize: 1 },
   JP225: { quote: 'JPY', digits: 1, pipSize: 1, contractSize: 1 },
+  JPN225: { quote: 'JPY', digits: 1, pipSize: 1, contractSize: 1 },
   AUS200: { quote: 'AUD', digits: 2, pipSize: 1, contractSize: 1 },
+  HK50: { quote: 'HKD', digits: 1, pipSize: 1, contractSize: 1 },
+  CN50: { quote: 'USD', digits: 1, pipSize: 1, contractSize: 1 },
+  CHINAA50: { quote: 'USD', digits: 1, pipSize: 1, contractSize: 1 },
+  TW88: { quote: 'USD', digits: 2, pipSize: 1, contractSize: 1 },
+  SGP20: { quote: 'SGD', digits: 2, pipSize: 1, contractSize: 1 },
+  SA40: { quote: 'ZAR', digits: 1, pipSize: 1, contractSize: 1 },
+  VIX: { quote: 'USD', digits: 2, pipSize: 0.01, contractSize: 100 },
+  USDX: { quote: 'USD', digits: 3, pipSize: 0.01, contractSize: 1000 },
+  DXY: { quote: 'USD', digits: 3, pipSize: 0.01, contractSize: 1000 },
+  EURX: { quote: 'USD', digits: 3, pipSize: 0.01, contractSize: 1000 },
 };
 
 const ENERGY_SPECS: Record<string, { quote: string; digits: number; pipSize: number; contractSize: number }> = {
@@ -69,9 +97,48 @@ const ENERGY_SPECS: Record<string, { quote: string; digits: number; pipSize: num
   XBRUSD: { quote: 'USD', digits: 2, pipSize: 0.01, contractSize: 100 },
   USOIL: { quote: 'USD', digits: 2, pipSize: 0.01, contractSize: 100 },
   UKOIL: { quote: 'USD', digits: 2, pipSize: 0.01, contractSize: 100 },
+  TIUSD: { quote: 'USD', digits: 2, pipSize: 0.01, contractSize: 100 },
+  BRUSD: { quote: 'USD', digits: 2, pipSize: 0.01, contractSize: 100 },
+  WTI: { quote: 'USD', digits: 2, pipSize: 0.01, contractSize: 100 },
+  BRENT: { quote: 'USD', digits: 2, pipSize: 0.01, contractSize: 100 },
+  NATGAS: { quote: 'USD', digits: 3, pipSize: 0.01, contractSize: 10000 },
+  XNGUSD: { quote: 'USD', digits: 3, pipSize: 0.01, contractSize: 10000 },
+  NGAS: { quote: 'USD', digits: 3, pipSize: 0.01, contractSize: 10000 },
 };
 
-const CRYPTO_BASES = ['BTC', 'ETH', 'LTC', 'XRP', 'BCH', 'SOL', 'ADA', 'DOGE', 'DOT', 'AVAX', 'BNB'];
+const COMMODITY_SPECS: Record<string, { quote: string; digits: number; pipSize: number; contractSize: number }> = {
+  COPPER: { quote: 'USD', digits: 4, pipSize: 0.001, contractSize: 25000 },
+  XCUUSD: { quote: 'USD', digits: 4, pipSize: 0.001, contractSize: 25000 },
+  COCOA: { quote: 'USD', digits: 0, pipSize: 1, contractSize: 1 },
+  COFFEE: { quote: 'USD', digits: 2, pipSize: 0.01, contractSize: 100 },
+  SUGAR: { quote: 'USD', digits: 2, pipSize: 0.01, contractSize: 1000 },
+  COTTON: { quote: 'USD', digits: 2, pipSize: 0.01, contractSize: 100 },
+  SOYBEAN: { quote: 'USD', digits: 2, pipSize: 0.01, contractSize: 10 },
+  WHEAT: { quote: 'USD', digits: 2, pipSize: 0.01, contractSize: 10 },
+  CORN: { quote: 'USD', digits: 2, pipSize: 0.01, contractSize: 10 },
+  OATS: { quote: 'USD', digits: 2, pipSize: 0.01, contractSize: 10 },
+  ORANGE: { quote: 'USD', digits: 2, pipSize: 0.01, contractSize: 100 },
+  LUMBER: { quote: 'USD', digits: 2, pipSize: 0.01, contractSize: 10 },
+};
+
+const CRYPTO_BASES = [
+  'BTC', 'ETH', 'SOL', 'XRP', 'LTC', 'BCH', 'ADA', 'DOGE', 'DOT', 'AVAX', 'BNB',
+  'LINK', 'UNI', 'POL', 'MATIC', 'XLM', 'ATOM', 'NEAR', 'SHIB', 'PEPE', 'TON',
+  'SUI', 'TRX', 'AAVE', 'ALGO', 'FIL', 'APT', 'ARB', 'OP', 'XMR', 'ETC', 'ICP', 'HBAR',
+];
+
+const STOCK_EXCHANGE_SUFFIX_RE = /\.(?:NAS|NYSE|ARC|BATS|L|AX|ETR|EPA|AMS|HK|T|TO|SW|MI|MC|BR|LS|ST|CO|OL|HE|VI|DE|US)$/i;
+
+function computeCryptoPipSize(base: string, quote: string, digits: number, point: number): number {
+  const b = base.toUpperCase();
+  const q = quote.toUpperCase();
+  if (b === 'BTC' || b === 'ETH' || b === 'MKR') {
+    return q === 'JPY' ? 100 : 1;
+  }
+  if (digits >= 4) return Math.pow(10, -(digits - 1));
+  if (digits === 3) return 0.01;
+  return Math.max(point, 0.01);
+}
 
 const brokerSpecCache = new Map<string, BrokerSymbolSpec>();
 let activeBrokerOffsetMs: number | null = null;
@@ -126,7 +193,8 @@ function resolveHeuristicSpec(symbol: string, digitsHint?: number | null): Instr
   const cleanSymbol = normalizeBrokerSymbol(symbol);
   const hasHint = typeof digitsHint === 'number' && Number.isFinite(digitsHint) && digitsHint >= 0;
 
-  if (cleanSymbol.startsWith('XAU')) {
+  if (cleanSymbol.startsWith('XAU') || cleanSymbol.startsWith('XPT') || cleanSymbol.startsWith('XPD')) {
+    const baseCode = cleanSymbol.slice(0, 3);
     const quote = KNOWN_FIAT.has(cleanSymbol.slice(3, 6)) ? cleanSymbol.slice(3, 6) : 'USD';
     const digits = hasHint ? digitsHint! : 2;
     const point = Math.pow(10, -digits);
@@ -136,13 +204,13 @@ function resolveHeuristicSpec(symbol: string, digitsHint?: number | null): Instr
       assetClass: 'metal',
       digits,
       point,
-      pipSize: 0.01,
+      pipSize: quote === 'JPY' ? 10 : 0.1,
       contractSize: 100,
       tickSize: point,
       tickValueUsd: null,
-      baseCurrency: 'XAU',
+      baseCurrency: baseCode,
       quoteCurrency: quote,
-      marginCurrency: 'XAU',
+      marginCurrency: baseCode,
       is7DayMarket: false,
       swapMode: 1,
       swapLong: -4.5,
@@ -164,7 +232,7 @@ function resolveHeuristicSpec(symbol: string, digitsHint?: number | null): Instr
       assetClass: 'metal',
       digits,
       point,
-      pipSize: 0.01,
+      pipSize: quote === 'JPY' ? 1 : 0.01,
       contractSize: 5000,
       tickSize: point,
       tickValueUsd: null,
@@ -210,6 +278,34 @@ function resolveHeuristicSpec(symbol: string, digitsHint?: number | null): Instr
     };
   }
 
+  if (COMMODITY_SPECS[cleanSymbol]) {
+    const cfg = COMMODITY_SPECS[cleanSymbol];
+    const digits = hasHint ? digitsHint! : cfg.digits;
+    const point = Math.pow(10, -digits);
+    return {
+      symbol,
+      cleanSymbol,
+      assetClass: 'commodity',
+      digits,
+      point,
+      pipSize: cfg.pipSize,
+      contractSize: cfg.contractSize,
+      tickSize: point,
+      tickValueUsd: null,
+      baseCurrency: cleanSymbol,
+      quoteCurrency: cfg.quote,
+      marginCurrency: cfg.quote,
+      is7DayMarket: false,
+      swapMode: 1,
+      swapLong: 0,
+      swapShort: 0,
+      swapRollover3Days: 3,
+      mt5SpreadPoints: null,
+      accountToUsd: 1,
+      hasBrokerSpec: false,
+    };
+  }
+
   if (INDEX_SPECS[cleanSymbol]) {
     const cfg = INDEX_SPECS[cleanSymbol];
     const digits = hasHint ? digitsHint! : cfg.digits;
@@ -238,11 +334,17 @@ function resolveHeuristicSpec(symbol: string, digitsHint?: number | null): Instr
     };
   }
 
-  const cryptoBase = CRYPTO_BASES.find((b) => cleanSymbol.startsWith(b));
+  const cryptoBase = CRYPTO_BASES.find((b) => {
+    if (!cleanSymbol.startsWith(b)) return false;
+    const rest = cleanSymbol.slice(b.length);
+    if (!rest) return false;
+    return rest === 'USDT' || KNOWN_FIAT.has(rest.slice(0, 3));
+  });
   if (cryptoBase) {
     const rest = cleanSymbol.slice(cryptoBase.length, cryptoBase.length + 3);
     const quote = KNOWN_FIAT.has(rest) ? rest : 'USD';
-    const digits = hasHint ? digitsHint! : (cryptoBase === 'BTC' || cryptoBase === 'ETH' ? 2 : 4);
+    const defaultDigits = cryptoBase === 'BTC' || cryptoBase === 'ETH' ? 2 : cryptoBase === 'SHIB' || cryptoBase === 'PEPE' ? 6 : 3;
+    const digits = hasHint ? digitsHint! : defaultDigits;
     const point = Math.pow(10, -digits);
     return {
       symbol,
@@ -250,7 +352,7 @@ function resolveHeuristicSpec(symbol: string, digitsHint?: number | null): Instr
       assetClass: 'crypto',
       digits,
       point,
-      pipSize: cryptoBase === 'BTC' || cryptoBase === 'ETH' ? 1 : point,
+      pipSize: computeCryptoPipSize(cryptoBase, quote, digits, point),
       contractSize: 1,
       tickSize: point,
       tickValueUsd: null,
@@ -272,7 +374,8 @@ function resolveHeuristicSpec(symbol: string, digitsHint?: number | null): Instr
     const base = cleanSymbol.slice(0, 3);
     const quote = cleanSymbol.slice(3, 6);
     if (KNOWN_FIAT.has(base) && KNOWN_FIAT.has(quote)) {
-      const defaultDigits = quote === 'JPY' ? 3 : 5;
+      const hundredthQuote = PIP_HUNDREDTH_FX_QUOTES.has(quote);
+      const defaultDigits = hundredthQuote ? 3 : 5;
       const digits = hasHint ? digitsHint! : defaultDigits;
       const point = Math.pow(10, -digits);
       return {
@@ -281,7 +384,7 @@ function resolveHeuristicSpec(symbol: string, digitsHint?: number | null): Instr
         assetClass: 'forex',
         digits,
         point,
-        pipSize: quote === 'JPY' ? 0.01 : 0.0001,
+        pipSize: hundredthQuote ? 0.01 : digits <= 3 ? 0.01 : 0.0001,
         contractSize: 100000,
         tickSize: point,
         tickValueUsd: null,
@@ -300,12 +403,13 @@ function resolveHeuristicSpec(symbol: string, digitsHint?: number | null): Instr
     }
   }
 
+  const isStockTicker = STOCK_EXCHANGE_SUFFIX_RE.test(stripProviderPrefix(symbol));
   const digits = hasHint ? digitsHint! : 2;
   const point = Math.pow(10, -digits);
   return {
     symbol,
     cleanSymbol,
-    assetClass: 'cfd',
+    assetClass: isStockTicker ? 'stock' : 'cfd',
     digits,
     point,
     pipSize: digits >= 4 ? Math.pow(10, -(digits - 1)) : point,
@@ -338,18 +442,68 @@ export function resolveInstrumentSpec(
   const digits = Number.isFinite(live.digits) && live.digits >= 0 ? live.digits : base.digits;
   const point = live.point > 0 ? live.point : Math.pow(10, -digits);
   const pathLower = (live.path || '').toLowerCase();
-  const isCrypto = base.is7DayMarket || pathLower.includes('crypto');
+  const calcMode = Number(live.calc_mode ?? -1);
+  const clean = base.cleanSymbol;
   const contractSize = live.contract_size > 0 ? live.contract_size : base.contractSize;
   const quoteCurrency = (live.currency_profit || base.quoteCurrency).toUpperCase();
   const baseCurrency = (live.currency_base || base.baseCurrency).toUpperCase();
   const marginCurrency = (live.currency_margin || base.marginCurrency).toUpperCase();
-  const pipSize =
-    base.assetClass === 'forex'
-      ? (quoteCurrency === 'JPY' ? 0.01 : 0.0001)
-      : base.pipSize;
+
+  let assetClass = base.assetClass;
+  if (calcMode === 0 || pathLower.includes('forex') || pathLower.includes('fx')) {
+    assetClass = 'forex';
+  } else if (pathLower.includes('crypto')) {
+    assetClass = 'crypto';
+  } else if (pathLower.includes('metal')) {
+    assetClass = 'metal';
+  } else if (calcMode === 3 || pathLower.includes('indic') || pathLower.includes('index')) {
+    assetClass = 'index';
+  } else if (pathLower.includes('energ')) {
+    assetClass = 'energy';
+  } else if (
+    calcMode === 5 ||
+    pathLower.includes('stock') ||
+    pathLower.includes('share') ||
+    pathLower.includes('equit') ||
+    pathLower.includes('etf') ||
+    STOCK_EXCHANGE_SUFFIX_RE.test(stripProviderPrefix(symbol))
+  ) {
+    assetClass = 'stock';
+  } else if (
+    calcMode === 1 ||
+    calcMode === 6 ||
+    pathLower.includes('commod') ||
+    pathLower.includes('soft') ||
+    pathLower.includes('agricult')
+  ) {
+    assetClass = 'commodity';
+  }
+
+  const isCrypto = base.is7DayMarket || assetClass === 'crypto';
+  let pipSize = base.pipSize;
+  if (assetClass === 'forex') {
+    pipSize = PIP_HUNDREDTH_FX_QUOTES.has(quoteCurrency) || digits <= 3 ? 0.01 : 0.0001;
+  } else if (assetClass === 'metal') {
+    if (clean.startsWith('XAG')) {
+      pipSize = quoteCurrency === 'JPY' ? 1 : 0.01;
+    } else if (clean.startsWith('XAU') || clean.startsWith('XPT') || clean.startsWith('XPD')) {
+      pipSize = quoteCurrency === 'JPY' ? 10 : 0.1;
+    } else {
+      pipSize = digits >= 3 ? Math.pow(10, -(digits - 1)) : 0.1;
+    }
+  } else if (assetClass === 'crypto') {
+    pipSize = computeCryptoPipSize(baseCurrency || clean, quoteCurrency, digits, point);
+  } else if (assetClass === 'index') {
+    pipSize = clean === 'VIX' || clean === 'USDX' || clean === 'DXY' || clean === 'EURX' ? 0.01 : 1;
+  } else if (assetClass === 'energy' || assetClass === 'commodity') {
+    pipSize = digits >= 3 ? Math.pow(10, -(digits - 1)) : Math.max(point, live.tick_size || point);
+  } else if (assetClass === 'stock') {
+    pipSize = digits >= 4 ? Math.pow(10, -(digits - 1)) : point;
+  }
 
   return {
     ...base,
+    assetClass,
     digits,
     point,
     pipSize,

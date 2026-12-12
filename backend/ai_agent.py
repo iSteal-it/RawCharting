@@ -20,6 +20,7 @@ from google.genai import errors as genai_errors
 from google.genai import types
 
 from mt5_bridge import RawChartingMT5Bridge, RawChartingMT5Error
+from ai_providers import request_model
 import news_service
 import storage
 
@@ -1118,6 +1119,7 @@ class AISession:
     session_id: str
     active_symbol: str
     active_tf: str
+    connection: str = ""
     contents: list[types.Content] = field(default_factory=list)
     updated_at: float = field(default_factory=time.time)
     last_pending_calls: list[dict[str, Any]] = field(default_factory=list)
@@ -1181,6 +1183,7 @@ class GeminiChartAgent:
     def _build_system_instruction(
         self,
         active_skill_ids: list[str],
+        tools: bool = True,
     ) -> str:
         """Build a static, cache-friendly system prompt with no per-turn dynamic values."""
         all_skills = storage.list_skills()
@@ -1214,6 +1217,10 @@ class GeminiChartAgent:
             "6. Keep responses crisp, structured, and trader-focused."
         )
 
+        if not tools:
+            base = ("You are the RawCharting AI assistant. Chart actions are disabled. Use only the supplied "
+                    "context, attached images and user instructions. Never invent market data or claim to have "
+                    "changed the chart or executed a trade.")
         if selected_skills:
             skill_blocks = []
             for sk in selected_skills:
@@ -1579,7 +1586,7 @@ class GeminiChartAgent:
     async def _drive_turn(
         self,
         sess: AISession,
-        api_key: str,
+        settings: dict[str, Any],
         model: str,
         thinking_level: str,
         active_skill_ids: list[str],
@@ -1589,7 +1596,7 @@ class GeminiChartAgent:
         accumulated_thoughts: list[str] = []
         max_rounds = _get_max_tool_rounds()
         media_resolution = _get_media_resolution()
-        sys_prompt = self._build_system_instruction(active_skill_ids)
+        sys_prompt = self._build_system_instruction(active_skill_ids, settings["tools"])
         active_model = sess.turn_model or model
 
         while True:
@@ -1602,22 +1609,30 @@ class GeminiChartAgent:
             )
             round_num = sess.turn_rounds_used + 1
             is_final_round = round_num >= max_rounds
-            include_tools = not is_final_round
-
-            response, active_model = await self._call_model_with_guard(
-                sess,
-                api_key=api_key,
-                model=active_model,
-                thinking_level=thinking_level,
-                system_instruction=sys_prompt,
-                media_resolution=media_resolution,
-                include_tools=include_tools,
-                tool_round=round_num,
-                on_status=on_status,
-            )
+            include_tools = settings["tools"] and not is_final_round
+            if settings["provider"] == "google":
+                response, active_model = await self._call_model_with_guard(
+                    sess,
+                    api_key=settings["api_key"],
+                    model=active_model,
+                    thinking_level=thinking_level,
+                    system_instruction=sys_prompt,
+                    media_resolution=media_resolution,
+                    include_tools=include_tools,
+                    tool_round=round_num,
+                    on_status=on_status,
+                )
+                answer_text, thought_text, fcalls, candidate_content = _extract_response_parts(response)
+            else:
+                candidate_content = await asyncio.to_thread(
+                    request_model, settings, active_model, sys_prompt, list(sess.contents),
+                    FUNCTION_DECLARATIONS if include_tools else [],
+                )
+                parts = candidate_content.parts or []
+                answer_text = "\n".join(part.text for part in parts if part.text)
+                thought_text = ""
+                fcalls = [part.function_call for part in parts if part.function_call]
             sess.turn_rounds_used = round_num
-
-            answer_text, thought_text, fcalls, candidate_content = _extract_response_parts(response)
             if thought_text:
                 accumulated_thoughts.append(thought_text)
             if candidate_content is not None:
@@ -1718,12 +1733,12 @@ class GeminiChartAgent:
         active_skill_ids: list[str] | None,
         chart_context: dict[str, Any],
         snapshot_base64: str | None = None,
+        connection: str | None = None,
         on_status: StatusCallback | None = None,
     ) -> dict[str, Any]:
         settings = storage.get_ai_settings(include_secret=True)
-        api_key = str(settings.get("api_key") or "").strip()
-        if not api_key:
-            raise ValueError("Gemini API key is not configured. Add your API key in Gemini Settings.")
+        if not settings["api_key"] and settings["provider"] != "custom":
+            raise ValueError("Configure an API key in AI settings.")
 
         chosen_model = (model or settings["model"] or "gemini-4-hydrogen").strip()
         chosen_thinking = (thinking_level or settings["thinking_level"] or "XHIGH").strip().upper()
@@ -1741,6 +1756,9 @@ class GeminiChartAgent:
         tf = str(chart_context.get("timeframe") or "1h")
         sess = self._get_or_create_session(session_id, symbol, tf)
 
+        if (connection and settings["connection"] != connection) or (sess.connection and sess.connection != settings["connection"]):
+            raise ValueError("AI provider changed. Reload and start a new conversation.")
+        sess.connection = settings["connection"]
         _finalize_interrupted_tool_turn(sess)
         _prune_heavy_history(
             sess.contents,
@@ -1772,7 +1790,7 @@ class GeminiChartAgent:
         try:
             return await self._drive_turn(
                 sess=sess,
-                api_key=api_key,
+                settings=settings,
                 model=chosen_model,
                 thinking_level=chosen_thinking,
                 active_skill_ids=effective_skills,
@@ -1799,18 +1817,19 @@ class GeminiChartAgent:
     ) -> dict[str, Any]:
         sess = self._sessions.get(session_id)
         if sess is None:
-            raise KeyError("Gemini chat session expired or was reset.")
+            raise KeyError("AI chat session expired or was reset.")
 
         settings = storage.get_ai_settings(include_secret=True)
-        api_key = str(settings.get("api_key") or "").strip()
-        if not api_key:
-            raise ValueError("Gemini API key is not configured.")
+        if not settings["api_key"] and settings["provider"] != "custom":
+            raise ValueError("Configure an API key in AI settings.")
 
         chosen_model = (model or settings["model"] or "gemini-4-hydrogen").strip()
         chosen_thinking = (thinking_level or settings["thinking_level"] or "XHIGH").strip().upper()
         if chosen_thinking not in THINKING_LEVELS:
             chosen_thinking = "XHIGH"
 
+        if sess.connection != settings["connection"]:
+            raise ValueError("AI provider changed. Start a new conversation.")
         effective_skills = (
             list(sess.turn_skill_ids)
             if sess.turn_skill_ids
@@ -1860,7 +1879,7 @@ class GeminiChartAgent:
         try:
             return await self._drive_turn(
                 sess=sess,
-                api_key=api_key,
+                settings=settings,
                 model=chosen_model,
                 thinking_level=chosen_thinking,
                 active_skill_ids=effective_skills,

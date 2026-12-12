@@ -1,4 +1,10 @@
 import './styles.css';
+import './workspace.css';
+import './controls.css';
+import './assistant.css';
+import './panels.css';
+import { initPanels, placeMenu } from './panels';
+import { initWorkspace } from './workspace';
 import {
   Vela,
   clockCorrection,
@@ -16,6 +22,8 @@ import { initAIAssistant, type AIAssistantHandle } from './aiAssistant';
 import { flashButtonConfirm, initGlobalButtonFeedback, showAppToast } from './buttonFeedback';
 import { initNewsPanel, type NewsPanelHandle } from './newsPanel';
 import { initNotesPanel, type NotesPanelHandle } from './notesPanel';
+import { initJournalPanel, type JournalPanelHandle } from './journalPanel';
+import { createJournalStore, type JournalStore } from './journalStore';
 import {
   LEGACY_CHART_NOTE_DRAWING_TYPE,
   createChartNoteOverlay,
@@ -89,6 +97,7 @@ import {
 const LOCAL_CUSTOM_PREFS_KEY = 'rawcharting.chart.customization.v1';
 const LOCAL_RIGHT_PANEL_KEY = 'rawcharting.chart.rightPanel.v1';
 const LOCAL_NOTES_TOOLBOX_OPEN_KEY = 'rawcharting.notes.toolboxOpen.v1';
+const LOCAL_JOURNAL_TOOLBOX_OPEN_KEY = 'rawcharting.journal.toolboxOpen.v1';
 const LOCAL_LIVE_DEMO_ENABLED_KEY = 'rawcharting.liveDemo.enabled.v1';
 const LOCAL_TRADE_HISTORY_ENABLED_KEY = 'rawcharting.tradeHistory.enabled.v1';
 type RightPanelKind = 'watchlist' | 'news' | 'gemini';
@@ -216,6 +225,7 @@ const el = {
   railNewsBtn: byId<HTMLButtonElement>('rail-news-btn'),
   railGeminiBtn: byId<HTMLButtonElement>('rail-gemini-btn'),
   railNotesBtn: byId<HTMLButtonElement>('rail-notes-btn'),
+  railJournalBtn: byId<HTMLButtonElement>('rail-journal-btn'),
 
   // Symbol Modal
   symbolModal: byId<HTMLDivElement>('symbol-modal'),
@@ -301,6 +311,7 @@ async function bootstrap() {
   void clockCorrection.setServerTimeSource(fetchMt5ServerTime).catch(() => {});
   const localCustom = readLocalCustomPrefs();
   let activeSymbol = stripProviderPrefix(prefs.symbol || 'EURUSD');
+  const initialSymbol = activeSymbol;
   const initialDrawingsPromise = api.getDrawings(activeSymbol).catch(() => null);
   const initialChartNotesPromise = api.getChartNotes(activeSymbol).catch(() => null);
   let activeTf = normalizeTimeframeId(prefs.timeframe) || '1h';
@@ -479,9 +490,36 @@ async function bootstrap() {
     volume: savedNativeList === null ? volumeVisible : false,
     currentPriceLine: true,
     drawings: {
-      toolbar: true,
+      toolbar: false,
       clearOnSymbolChange: true,
     },
+  });
+
+  if (!savedChartConfig) {
+    chart.renderer.applyConfig({
+      grid: {
+        vertLines: { visible: true, color: 'rgba(120, 135, 160, 0.10)' },
+        horzLines: { visible: true, color: 'rgba(120, 135, 160, 0.14)' },
+      },
+    });
+  }
+  const resetAppearance = initWorkspace(() => chart.resize());
+  initPanels(chart, activeTheme === 'dark' ? DARK_THEME : LIGHT_THEME, () => {
+    const restoreAppearance = resetAppearance();
+    const prior = { toolbarTimeframes, activeRightPanel, notesToolboxOpen, journalToolboxOpen };
+    toolbarTimeframes = [...DEFAULT_TOOLBAR_TIMEFRAMES];
+    tfPicker?.refresh();
+    setNotesToolboxOpen(false);
+    setJournalToolboxOpen(false);
+    setRightPanel('watchlist');
+    return () => {
+      restoreAppearance();
+      toolbarTimeframes = prior.toolbarTimeframes;
+      tfPicker?.refresh();
+      setNotesToolboxOpen(prior.notesToolboxOpen);
+      setJournalToolboxOpen(prior.journalToolboxOpen);
+      setRightPanel(prior.activeRightPanel);
+    };
   });
 
   // Ensure the Top-Left TradingView-style Live Demo quick order bar lives inside #chart-container
@@ -529,6 +567,8 @@ async function bootstrap() {
   let newsPanel: NewsPanelHandle | null = null;
   let aiHandle: AIAssistantHandle | null = null;
   let notesPanel: NotesPanelHandle | null = null;
+  let journalPanel: JournalPanelHandle | null = null;
+  let journalStore: JournalStore | null = null;
   let chartNoteOverlay: ChartNoteOverlayHandle | null = null;
   let updateManager: UpdateManagerHandle | null = null;
   let replayTrading: ReplayTradingController | null = null;
@@ -691,7 +731,7 @@ async function bootstrap() {
     const menuWidth = el.terminalMenu.offsetWidth || 356;
     const left = Math.max(8, Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 8));
     el.terminalMenu.style.left = `${left}px`;
-    el.terminalMenu.style.top = `${rect.bottom + 6}px`;
+    placeMenu(el.terminalMenu, rect);
     renderTerminalMenu();
     void refreshTerminalMenuList();
   }
@@ -762,6 +802,7 @@ async function bootstrap() {
 
       mt5TradeHistory?.onAccountChanged();
       mt5TradeHistory?.onBarsUpdated();
+      journalPanel?.onAccountChanged();
       const label = res.status.broker_name || term.broker_name || 'MT5';
       showAppToast(`Connected to ${label}${res.status.server ? ` (${res.status.server})` : ''}`);
     } catch (err: any) {
@@ -840,6 +881,7 @@ async function bootstrap() {
       prevServer !== (status.server ?? null)
     ) {
       mt5TradeHistory?.onAccountChanged();
+      journalPanel?.onAccountChanged();
     }
   }
 
@@ -1188,7 +1230,7 @@ async function bootstrap() {
     const menuWidth = el.chartStyleMenu.offsetWidth || 196;
     const left = Math.max(8, Math.min(rect.left, window.innerWidth - menuWidth - 8));
     el.chartStyleMenu.style.left = `${left}px`;
-    el.chartStyleMenu.style.top = `${rect.bottom + 4}px`;
+    placeMenu(el.chartStyleMenu, rect);
   }
 
   function applyChartStyleChoice(choice: string) {
@@ -1462,30 +1504,33 @@ async function bootstrap() {
 
   // ---------------- Drawings Persistence & Toggle ----------------
   let drawingsHidden = false;
-  let restoringDrawings = false;
+  let annotationsReady = false;
   let saveDrawingsTimer: number | null = null;
-  let restoringChartNotes = false;
   let saveChartNotesTimer: number | null = null;
   let activeChartNotesSymbol = activeSymbol;
   let symbolLoadSeq = 0;
 
+  function reportSaveError() {
+    showAppToast('Could not save drawings or chart notes. Check the local server.', 'warn');
+  }
+
   function flushChartNotesSave(sym = activeChartNotesSymbol, keepalive = false) {
-    if (restoringChartNotes || !chartNoteOverlay) return;
+    if (!annotationsReady || !chartNoteOverlay || stripProviderPrefix(sym) !== activeChartNotesSymbol) return;
     if (saveChartNotesTimer !== null) {
       clearTimeout(saveChartNotesTimer);
       saveChartNotesTimer = null;
     }
-    void api.saveChartNotes(stripProviderPrefix(sym), chartNoteOverlay.getCards(), keepalive);
+    void api.saveChartNotes(stripProviderPrefix(sym), chartNoteOverlay.getCards(), keepalive).catch(reportSaveError);
   }
 
   function scheduleChartNotesSave() {
-    if (restoringChartNotes || !chartNoteOverlay) return;
+    if (!annotationsReady || !chartNoteOverlay) return;
     const targetSym = stripProviderPrefix(activeChartNotesSymbol || activeSymbol);
     if (saveChartNotesTimer !== null) clearTimeout(saveChartNotesTimer);
     saveChartNotesTimer = window.setTimeout(() => {
       saveChartNotesTimer = null;
       if (!chartNoteOverlay) return;
-      void api.saveChartNotes(targetSym, chartNoteOverlay.getCards());
+      void api.saveChartNotes(targetSym, chartNoteOverlay.getCards()).catch(reportSaveError);
     }, 140);
   }
 
@@ -1497,8 +1542,10 @@ async function bootstrap() {
     const clean = stripProviderPrefix(sym);
     const seq = ++symbolLoadSeq;
     activeChartNotesSymbol = clean;
-    restoringDrawings = true;
-    restoringChartNotes = true;
+    annotationsReady = false;
+    if (saveDrawingsTimer !== null) clearTimeout(saveDrawingsTimer);
+    if (saveChartNotesTimer !== null) clearTimeout(saveChartNotesTimer);
+    saveDrawingsTimer = saveChartNotesTimer = null;
     try {
       const [drawRes, cardsRes] = await Promise.all([
         prefetchedDrawings !== undefined ? Promise.resolve(prefetchedDrawings) : api.getDrawings(clean),
@@ -1506,7 +1553,10 @@ async function bootstrap() {
       ]);
       if (seq !== symbolLoadSeq) return;
 
-      const rawDrawings = (Array.isArray(drawRes?.drawings) ? drawRes.drawings : []) as Array<Record<string, any>>;
+      if (!Array.isArray(drawRes?.drawings) || !Array.isArray(cardsRes?.cards)) {
+        throw new Error('Incomplete chart data');
+      }
+      const rawDrawings = drawRes.drawings as Array<Record<string, any>>;
       const legacyNotes = rawDrawings.filter((d) => d && d.type === LEGACY_CHART_NOTE_DRAWING_TYPE);
       const cleanDrawings = legacyNotes.length > 0
         ? rawDrawings.filter((d) => !d || d.type !== LEGACY_CHART_NOTE_DRAWING_TYPE)
@@ -1521,12 +1571,13 @@ async function bootstrap() {
       drawingsHidden = all.length > 0 && all.every((d) => d.visible === false);
       el.toggleDrawingsBtn.classList.toggle('active', drawingsHidden);
 
-      const loadedCards = Array.isArray(cardsRes?.cards) ? [...cardsRes.cards] : [];
+      const loadedCards = [...cardsRes.cards];
       if (legacyNotes.length > 0) {
         let serverNotesCache: Array<{ id: string; title: string; content_html: string }> | null = null;
         for (const legacy of legacyNotes) {
+          if (legacy.id && loadedCards.some((card) => card.id === legacy.id)) continue;
           const anchor = Array.isArray(legacy.anchors) ? legacy.anchors[0] : null;
-          if (!anchor || !Number.isFinite(anchor.time) || !Number.isFinite(anchor.price)) continue;
+          if (!anchor || !Number.isFinite(anchor.time) || !Number.isFinite(anchor.price)) throw new Error('Invalid legacy note');
           const legacyProps = (legacy.props ?? {}) as Record<string, unknown>;
           const noteId = typeof legacyProps.noteId === 'string' ? legacyProps.noteId : '';
           let linkedNote = noteId ? notesPanel?.getNoteContent(noteId) : null;
@@ -1560,40 +1611,42 @@ async function bootstrap() {
             toolbarCollapsed: false,
           });
         }
-        void api.saveDrawings(clean, cleanDrawings, Array.isArray(drawRes?.groups) ? drawRes.groups : []);
-        void api.saveChartNotes(clean, loadedCards);
+        const saved = await api.saveChartNotes(clean, loadedCards);
+        if (seq !== symbolLoadSeq) return;
+        if (saved.cards.length !== loadedCards.length) throw new Error('Incomplete note migration');
+        await api.saveDrawings(clean, cleanDrawings, drawRes.groups ?? []);
+        if (seq !== symbolLoadSeq) return;
       }
 
       chartNoteOverlay?.setVisible(!drawingsHidden);
       chartNoteOverlay?.loadCards(loadedCards);
+      annotationsReady = true;
     } catch {
-      // ignore load failure
-    } finally {
-      if (seq === symbolLoadSeq) {
-        restoringDrawings = false;
-        restoringChartNotes = false;
-      }
+      if (seq !== symbolLoadSeq) return;
+      chart.drawings.fromJSON({ version: 1, drawings: [] });
+      chartNoteOverlay?.loadCards([]);
+      showAppToast(`Could not load ${clean} drawings or notes. Saving paused. Reload to retry.`, 'warn');
     }
   }
 
   function flushDrawingsSave(sym = stripProviderPrefix(chart.market.symbol || activeSymbol), keepalive = false) {
-    if (restoringDrawings) return;
+    if (!annotationsReady || stripProviderPrefix(sym) !== activeChartNotesSymbol) return;
     if (saveDrawingsTimer !== null) {
       clearTimeout(saveDrawingsTimer);
       saveDrawingsTimer = null;
     }
     const doc = chart.drawings.toJSON();
-    void api.saveDrawings(sym, doc.drawings, doc.groups, keepalive);
+    void api.saveDrawings(sym, doc.drawings, doc.groups, keepalive).catch(reportSaveError);
   }
 
   function scheduleSaveDrawings() {
-    if (restoringDrawings) return;
+    if (!annotationsReady) return;
     const targetSym = stripProviderPrefix(chart.market.symbol || activeSymbol);
     if (saveDrawingsTimer !== null) clearTimeout(saveDrawingsTimer);
     saveDrawingsTimer = window.setTimeout(() => {
       saveDrawingsTimer = null;
       const doc = chart.drawings.toJSON();
-      void api.saveDrawings(targetSym, doc.drawings, doc.groups);
+      void api.saveDrawings(targetSym, doc.drawings, doc.groups).catch(reportSaveError);
     }, 100);
   }
 
@@ -1649,6 +1702,7 @@ async function bootstrap() {
     const clean = stripProviderPrefix(symbol);
     const prevClean = stripProviderPrefix(prev.symbol);
     if (clean !== prevClean) {
+      if (saveDrawingsTimer !== null) flushDrawingsSave(prevClean);
       flushChartNotesSave(prevClean, false);
       void loadChartNotesAndDrawingsForSymbol(clean);
     }
@@ -1674,7 +1728,7 @@ async function bootstrap() {
   });
 
   function clearAllDrawings(feedbackBtn: HTMLButtonElement) {
-    if (restoringDrawings || restoringChartNotes) {
+    if (!annotationsReady) {
       showAppToast('Still loading symbol data — try again in a moment');
       return;
     }
@@ -1709,42 +1763,6 @@ async function bootstrap() {
   el.clearDrawingsBtn.addEventListener('click', () => {
     clearAllDrawings(el.clearDrawingsBtn);
   });
-
-  let dtbDeleteBtnEl: HTMLButtonElement | null = null;
-
-  function ensureToolsBarDeleteButton() {
-    if (dtbDeleteBtnEl?.isConnected) return;
-    const dtb = el.chartContainer.querySelector<HTMLElement>('.vela-dtb');
-    if (!dtb) return;
-    const existing = dtb.querySelector<HTMLButtonElement>('#dtb-delete-all-btn');
-    if (existing) {
-      dtbDeleteBtnEl = existing;
-      return;
-    }
-
-    const btn = document.createElement('button');
-    btn.id = 'dtb-delete-all-btn';
-    btn.type = 'button';
-    btn.className = 'vela-dtb-btn vela-custom-clear-btn';
-    btn.title = 'Delete all drawings & chart notes';
-    btn.setAttribute('aria-label', 'Delete all drawings and chart notes');
-    btn.innerHTML = `<span class="vela-dtb-hit"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path></svg></span>`;
-    btn.addEventListener('click', () => {
-      clearAllDrawings(btn);
-    });
-
-    const collapseBtn = dtb.querySelector('.vela-dtb-collapse');
-    if (collapseBtn) {
-      dtb.insertBefore(btn, collapseBtn);
-    } else {
-      dtb.appendChild(btn);
-    }
-    dtbDeleteBtnEl = btn;
-  }
-
-  ensureToolsBarDeleteButton();
-  const dtbObserver = new MutationObserver(() => ensureToolsBarDeleteButton());
-  dtbObserver.observe(el.chartContainer, { childList: true, subtree: true });
 
   // ---------------- Chart Navigation & Reset View ----------------
   function dispatchChartKey(key: string) {
@@ -1807,7 +1825,6 @@ async function bootstrap() {
     onSelectSymbol: async (sym) => {
       await switchMarket(sym, activeTf);
     },
-    onResize: () => requestAnimationFrame(() => chart.resize()),
     onSymbolsChange: (syms) => {
       watchlistSymbols = syms;
     },
@@ -1834,6 +1851,10 @@ async function bootstrap() {
     return watchlistOpen ? 'watchlist' : null;
   })();
 
+  if (activeRightPanel && document.getElementById('rail-' + activeRightPanel + '-btn')?.closest('[hidden]')) {
+    activeRightPanel = null;
+  }
+
   let notesToolboxOpen = (() => {
     try {
       return localStorage.getItem(LOCAL_NOTES_TOOLBOX_OPEN_KEY) === 'true';
@@ -1842,6 +1863,21 @@ async function bootstrap() {
     }
   })();
 
+  let journalToolboxOpen = (() => {
+    try {
+      return localStorage.getItem(LOCAL_JOURNAL_TOOLBOX_OPEN_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  })();
+
+  function bringToolboxToFront(which: 'notes' | 'journal') {
+    const notesEl = document.getElementById('notes-panel');
+    const journalEl = document.getElementById('journal-panel');
+    if (notesEl) notesEl.style.zIndex = which === 'notes' ? '27' : '26';
+    if (journalEl) journalEl.style.zIndex = which === 'journal' ? '27' : '26';
+  }
+
   function syncBackgroundSubscriptions() {
     liveBridge.setWatchlistActive(activeRightPanel === 'watchlist' || liveDemoEnabled);
     liveBridge.setTabVisible(document.visibilityState !== 'hidden');
@@ -1849,12 +1885,28 @@ async function bootstrap() {
 
   function setNotesToolboxOpen(open: boolean, persist = true) {
     notesToolboxOpen = open;
+    if (open) bringToolboxToFront('notes');
     notesPanel?.setOpen(open);
     el.railNotesBtn.classList.toggle('active', open);
     el.railNotesBtn.setAttribute('aria-pressed', String(open));
     if (persist) {
       try {
         localStorage.setItem(LOCAL_NOTES_TOOLBOX_OPEN_KEY, String(open));
+      } catch {
+        // ignore storage errors
+      }
+    }
+  }
+
+  function setJournalToolboxOpen(open: boolean, persist = true) {
+    journalToolboxOpen = open;
+    if (open) bringToolboxToFront('journal');
+    journalPanel?.setOpen(open);
+    el.railJournalBtn.classList.toggle('active', open);
+    el.railJournalBtn.setAttribute('aria-pressed', String(open));
+    if (persist) {
+      try {
+        localStorage.setItem(LOCAL_JOURNAL_TOOLBOX_OPEN_KEY, String(open));
       } catch {
         // ignore storage errors
       }
@@ -1895,11 +1947,13 @@ async function bootstrap() {
     requestAnimationFrame(() => {
       chart.resize();
       notesPanel?.syncBounds();
+      journalPanel?.syncBounds();
     });
   }
 
   setRightPanel(activeRightPanel, false);
   setNotesToolboxOpen(notesToolboxOpen, false);
+  setJournalToolboxOpen(journalToolboxOpen, false);
 
   el.railWatchlistBtn.addEventListener('click', () => {
     setRightPanel(activeRightPanel === 'watchlist' ? null : 'watchlist', true);
@@ -1912,6 +1966,9 @@ async function bootstrap() {
   });
   el.railNotesBtn.addEventListener('click', () => {
     setNotesToolboxOpen(!notesToolboxOpen, true);
+  });
+  el.railJournalBtn.addEventListener('click', () => {
+    setJournalToolboxOpen(!journalToolboxOpen, true);
   });
 
   // ---------------- Symbol Picker Modal ----------------
@@ -3096,6 +3153,7 @@ async function bootstrap() {
       tzPicker?.close();
       watchlistPanel?.closePopovers();
       notesPanel?.closePopovers();
+      journalPanel?.closePopovers();
       if (chartNoteOverlay?.isPlacementArmed()) {
         chartNoteOverlay.cancelPlacement();
       }
@@ -3142,6 +3200,7 @@ async function bootstrap() {
     }
     persistPreferences(keepalive);
     notesPanel?.flushUnsaved(keepalive);
+    journalPanel?.flushUnsaved(keepalive);
     flushDrawingsSave(stripProviderPrefix(chart.market.symbol || activeSymbol), keepalive);
     flushChartNotesSave(stripProviderPrefix(chart.market.symbol || activeSymbol), keepalive);
     for (const [id, handle] of activeHandles.entries()) {
@@ -3308,12 +3367,35 @@ async function bootstrap() {
   if (notesToolboxOpen) {
     setNotesToolboxOpen(true, false);
   }
-  await chart.ready();
-  await loadChartNotesAndDrawingsForSymbol(
-    activeSymbol,
-    await initialDrawingsPromise,
-    await initialChartNotesPromise,
+  document.getElementById('notes-panel')?.addEventListener(
+    'pointerdown',
+    () => bringToolboxToFront('notes'),
+    { capture: true },
   );
+
+  journalStore = createJournalStore();
+  journalPanel = initJournalPanel({
+    store: journalStore,
+    getBounds: () => el.chartContainer.parentElement,
+    getMinLeft: getViewportMinLeft,
+    getActiveMarket: () => ({ symbol: activeSymbol, timeframe: activeTf }),
+    getStatus: () => latestMt5Status,
+    onRequestClose: () => setJournalToolboxOpen(false, true),
+    onBringToFront: () => bringToolboxToFront('journal'),
+    onCaptureChartSnapshot: captureExactChartSnapshot,
+  });
+  if (journalToolboxOpen) {
+    setJournalToolboxOpen(true, false);
+  }
+  await chart.ready();
+  const [initialDrawings, initialCards] = await Promise.all([initialDrawingsPromise, initialChartNotesPromise]);
+  if (symbolLoadSeq === 0) {
+    await loadChartNotesAndDrawingsForSymbol(
+      activeSymbol,
+      activeSymbol === initialSymbol ? initialDrawings : undefined,
+      activeSymbol === initialSymbol ? initialCards : undefined,
+    );
+  }
 
   if (savedNativeList !== null) {
     for (const item of savedNativeList) {
@@ -3485,7 +3567,6 @@ async function bootstrap() {
   });
   window.addEventListener('beforeunload', () => {
     flushAllSessionState(true);
-    dtbObserver.disconnect();
     unregisterTimeAxisAction();
     tfPicker?.destroy();
     tzPicker?.destroy();
@@ -3495,9 +3576,15 @@ async function bootstrap() {
     liveTrading?.destroy();
     mt5TradeHistory?.destroy();
     chartNoteOverlay?.destroy();
+    journalPanel?.destroy();
+    journalStore?.destroy();
     pineEngine.terminateAll();
     liveBridge.destroy();
   });
 }
 
-void bootstrap();
+if (window.location.pathname === '/journal' || window.location.pathname === '/journal/') {
+  window.location.replace(`/journal.html${window.location.search}${window.location.hash}`);
+} else {
+  void bootstrap();
+}

@@ -1,3 +1,4 @@
+import { placeMenu } from './panels';
 import { clockCorrection, type Vela } from '@luxalgo/vela';
 import {
   TIMEZONES,
@@ -927,7 +928,7 @@ export function createTimezonePicker(deps: TimezonePickerDeps): TimezonePickerHa
 
     const left = Math.max(8, Math.min(rect.right - popW, window.innerWidth - popW - 8));
     popover.style.left = `${left}px`;
-    popover.style.bottom = `${Math.max(8, window.innerHeight - rect.top + 6)}px`;
+    placeMenu(popover, rect);
   }
 
   function open(focusMode: 'search' | 'custom' = 'search') {

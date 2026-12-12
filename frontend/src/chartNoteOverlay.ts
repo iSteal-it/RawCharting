@@ -884,6 +884,8 @@ export function createChartNoteOverlay(deps: ChartNoteOverlayDeps): ChartNoteOve
   window.addEventListener('keydown', onArmedKeyDown, true);
 
   function loadCards(cards: ChartNoteCardRecord[]): void {
+    if (notifyTimer !== null) clearTimeout(notifyTimer);
+    notifyTimer = null;
     flushAllLinkedNoteSyncs();
     clearAllInternal();
     for (const raw of cards) {

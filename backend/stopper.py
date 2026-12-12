@@ -6,12 +6,12 @@ import subprocess
 
 import psutil
 
-from config import DATA_DIR, ROOT_DIR, load_config
+from config import RUNTIME_DIR, ROOT_DIR, load_config
 
 ROOT = ROOT_DIR
-PID_FILE = DATA_DIR / ".running_pids.json"
-RESTART_FLAG_FILE = DATA_DIR / "updates" / ".restart_requested"
-_cfg = load_config()
+PID_FILE = RUNTIME_DIR / ".running_pids.json"
+RESTART_FLAG_FILE = RUNTIME_DIR / "updates" / ".restart_requested"
+_cfg = load_config(initialize=False)
 PORTS = {int(_cfg.get("backend_port") or 8765), int(_cfg.get("frontend_port") or 5173), 8765, 5173}
 
 

@@ -17,7 +17,6 @@ from urllib.parse import urljoin, urlparse
 import requests
 
 from config import (
-    DATA_DIR,
     ROOT_DIR,
     UPDATES_DIR,
     ensure_data_dirs,

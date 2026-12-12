@@ -1,0 +1,94 @@
+.bd-toolbar, .bd-title, .bd-settings header, .bd-settings footer {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  justify-content: space-between;
+}
+.bd-toolbar { min-height: 32px; }
+.bd-toolbar span { margin-right: auto; color: var(--text-secondary); font-size: 11px; }
+.bd-toolbar button, .bd-title button, .bd-settings button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-secondary);
+  height: 30px;
+  font: 550 12px var(--font-sans);
+  cursor: pointer;
+}
+.bd-toolbar button { background: var(--wash); color: var(--ink); }
+.bd-title button, .bd-settings header button { font-size: 17px; justify-content: center; width: 25px; height: 25px; padding: 0; }
+.bd-title button { opacity: 0; }
+.jp-breakdown-card:hover .bd-title button, .bd-title button:focus-visible { opacity: 1; }
+@media (hover: none) { .bd-title button { opacity: 1; } }
+.bd-title h3 { overflow-wrap: anywhere; }
+.bd-toolbar button:hover, .bd-title button:hover, .bd-settings button:not(.primary):hover { background: var(--bg-hover); color: var(--text-primary); }
+.jp-breakdown-card { min-width: 0; }
+.jp-breakdown-card .jp-breakdown-table { display: grid; column-gap: 6px; overflow-x: auto; scrollbar-width: thin; }
+.jp-breakdown-card .jp-breakdown-table .jp-bd-row { grid-column: 1 / -1; grid-template-columns: subgrid; }
+.bd-empty { color: var(--text-secondary); padding: 12px; border: 1px dashed var(--border); border-radius: 8px; font-size: 12px; }
+.bd-settings {
+  width: min(520px, calc(100vw - 24px));
+  max-height: min(740px, calc(100dvh - 32px));
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  box-shadow: 0 18px 70px #09143235;
+}
+.bd-settings[open] { display: flex; flex-direction: column; }
+.bd-settings::backdrop { background: #07132c50; }
+.bd-settings header, .bd-settings footer { padding: 14px 18px; flex: none; }
+.bd-settings header { border-bottom: 1px solid var(--border); }
+.bd-settings h2 { font-size: 16px; margin: 0; letter-spacing: -.4px; }
+.bd-body { padding: 14px 18px; overflow: auto; scrollbar-width: thin; }
+.bd-body p { color: var(--text-secondary); margin: 0 0 18px; font-size: 12px; }
+.bd-settings fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.bd-settings fieldset + fieldset { margin-top: 16px; }
+.bd-settings legend { font-size: 13px; font-weight: 650; margin-bottom: 7px; }
+.bd-options { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(190px,100%),1fr)); gap: 5px; }
+.bd-options label {
+  display: flex; gap: 9px; align-items: center; padding: 8px; cursor: pointer;
+  font-size: 12px; border-radius: 6px; overflow-wrap: anywhere;
+}
+.bd-options label:has(:checked) { background: var(--bg-elevated); }
+.bd-options label:hover { background: var(--wash); }
+.bd-options input { width: 15px; height: 15px; flex: none; accent-color: var(--accent); margin: 0; cursor: pointer; }
+.bd-settings footer { border-top: 1px solid var(--border); }
+.bd-settings .tb-btn.primary { background: var(--accent); color: white; padding-inline: 18px; }
+@media (prefers-reduced-motion: no-preference) { .bd-settings[open] { animation: rc-menu 160ms var(--ease-out); } }
+
+.jp-field-visibility {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  padding-top: 8px;
+  font-size: 12px;
+}
+.jp-field-visibility label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.jp-field-visibility input[type="checkbox"] {
+  flex: none;
+  min-width: 0;
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.jp-custom-fields-section .jp-calc-rr-btn {
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  border-radius: 7px;
+  font: 550 12px var(--font-sans);
+  padding: 6px 12px;
+  cursor: pointer;
+}
+.jp-field-visibility button:first-of-type { margin-left: auto; }
+.jp-custom-fields-section .jp-custom-adder-submit { color: white; background: var(--accent); border-color: transparent; }
+.jp-custom-fields-section .jp-calc-rr-btn:hover { border-color: var(--accent); filter: brightness(.95); }

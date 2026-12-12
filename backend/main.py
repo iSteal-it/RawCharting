@@ -357,7 +357,79 @@ class ChartNoteCardsSaveRequest(BaseModel):
     cards: list[dict[str, Any]] = Field(default_factory=list)
 
 
+class JournalCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=60)
+    activate: bool = True
+
+
+class JournalRenameRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=60)
+
+
+class JournalSetActiveRequest(BaseModel):
+    journal_id: str
+
+
+class JournalEntrySaveRequest(BaseModel):
+    id: str | None = None
+    journal_id: str | None = None
+    title: str = ""
+    symbol: str = ""
+    timeframe: str = ""
+    side: str = ""
+    status: str = "planned"
+    session: str = ""
+    lots: float | None = None
+    entry_price: float | None = None
+    exit_price: float | None = None
+    sl_price: float | None = None
+    tp_price: float | None = None
+    pnl: float | None = None
+    rr: float | None = None
+    gross_profit: float | None = None
+    commission: float | None = None
+    swap: float | None = None
+    fee: float | None = None
+    pips: float | None = None
+    reason: str = ""
+    open_time: int | None = None
+    close_time: int | None = None
+    digits: int | None = None
+    account_key: str = ""
+    account_currency: str = ""
+    position_id: int | None = None
+    emotion: str = ""
+    rating: int = 0
+    tags: list[str] = Field(default_factory=list)
+    custom_fields: dict[str, str] = Field(default_factory=dict)
+    traded_at: int | None = None
+    source: str = "manual"
+    source_trade_id: str = ""
+    content_html: str = ""
+    todos_total: int = 0
+    todos_done: int = 0
+
+
+class JournalSettingsRequest(BaseModel):
+    journal_id: str | None = None
+    last_account_key: str | None = None
+    account_config: dict[str, Any] | None = None
+    hidden_builtin_fields: list[str] | None = None
+    custom_field_defs: list[dict[str, Any]] | None = None
+    journal_timezone: str | None = None
+
+
+class JournalMt5SyncRequest(BaseModel):
+    account_key: str
+    journal_id: str | None = None
+    trades: list[dict[str, Any]] = Field(default_factory=list)
+    prune_stale_open: bool = False
+
+
 class AISettingsRequest(BaseModel):
+    provider: str | None = None
+    endpoint: str | None = None
+    tools: bool | None = None
     api_key: str | None = None
     clear_api_key: bool = False
     model: str | None = None
@@ -375,6 +447,7 @@ class SkillSaveRequest(BaseModel):
 
 
 class AIChatRequest(BaseModel):
+    connection: str | None = None
     session_id: str | None = None
     message: str
     model: str | None = None
@@ -534,7 +607,7 @@ async def get_bars(
 @app.get("/api/trade-history")
 async def get_trade_history(
     request: Request,
-    symbol: str = Query(...),
+    symbol: str = Query(default="*"),
     from_ms: int = Query(...),
     to_ms: int = Query(...),
     include_open: bool = Query(default=True),
@@ -659,19 +732,7 @@ async def get_note_snapshot(filename: str):
     path = storage.get_note_snapshot_path(filename)
     if path is None:
         raise HTTPException(status_code=404, detail="Snapshot not found")
-    ext = path.suffix.lower()
-    media_type = (
-        "image/jpeg"
-        if ext in (".jpg", ".jpeg")
-        else "image/webp"
-        if ext == ".webp"
-        else "image/png"
-    )
-    return FileResponse(
-        str(path),
-        media_type=media_type,
-        headers={"Cache-Control": "public, max-age=31536000, immutable"},
-    )
+    return _snapshot_file_response(path)
 
 
 @app.delete("/api/storage/notes/snapshots/{filename}")
@@ -698,7 +759,160 @@ async def save_chart_notes(req: ChartNoteCardsSaveRequest, symbol: str = Query(.
     return storage.save_chart_note_cards(symbol, req.cards)
 
 
-# ---------------- Gemini AI Assistant Endpoints ----------------
+# ---------------- Trade Journal Endpoints (Local User Storage) ----------------
+
+
+def _snapshot_file_response(path) -> FileResponse:
+    ext = path.suffix.lower()
+    media_type = (
+        "image/jpeg"
+        if ext in (".jpg", ".jpeg")
+        else "image/webp"
+        if ext == ".webp"
+        else "image/png"
+    )
+    return FileResponse(
+        str(path),
+        media_type=media_type,
+        headers={"Cache-Control": "public, max-age=31536000, immutable"},
+    )
+
+
+@app.get("/api/storage/journals")
+async def get_journals():
+    return storage.list_journals()
+
+
+@app.post("/api/storage/journals")
+async def create_journal(req: JournalCreateRequest):
+    return storage.create_journal(req.name, activate=req.activate)
+
+
+@app.post("/api/storage/journals/active")
+async def set_active_journal(req: JournalSetActiveRequest):
+    updated = storage.set_active_journal(req.journal_id)
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Journal not found")
+    return updated
+
+
+@app.patch("/api/storage/journals/{journal_id}")
+async def rename_journal(journal_id: str, req: JournalRenameRequest):
+    updated = storage.rename_journal(journal_id, req.name)
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Journal not found")
+    return updated
+
+
+@app.delete("/api/storage/journals/{journal_id}")
+async def delete_journal(journal_id: str):
+    ok, err, result = storage.delete_journal(journal_id)
+    if not ok:
+        status = 404 if err == "Journal not found" else 400
+        raise HTTPException(status_code=status, detail=err)
+    return result
+
+
+@app.get("/api/storage/journal/settings")
+async def get_journal_settings(journal_id: str | None = Query(default=None)):
+    try:
+        return storage.get_journal_settings(journal_id=journal_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.post("/api/storage/journal/settings")
+async def save_journal_settings(
+    req: JournalSettingsRequest,
+    journal_id: str | None = Query(default=None),
+):
+    try:
+        return storage.save_journal_settings(
+            last_account_key=req.last_account_key,
+            account_config=req.account_config,
+            hidden_builtin_fields=req.hidden_builtin_fields,
+            custom_field_defs=req.custom_field_defs,
+            journal_timezone=req.journal_timezone,
+            journal_id=req.journal_id or journal_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.post("/api/storage/journal/sync-mt5")
+async def sync_mt5_journal(
+    req: JournalMt5SyncRequest,
+    journal_id: str | None = Query(default=None),
+):
+    try:
+        return storage.bulk_sync_mt5_journal_entries(
+            req.account_key,
+            req.trades,
+            prune_stale_open=req.prune_stale_open,
+            journal_id=req.journal_id or journal_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.get("/api/storage/journal")
+async def get_journal_entries(journal_id: str | None = Query(default=None)):
+    try:
+        return {"entries": storage.list_journal_entries(journal_id=journal_id)}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.post("/api/storage/journal")
+async def save_journal_entry(
+    req: JournalEntrySaveRequest,
+    journal_id: str | None = Query(default=None),
+):
+    payload = req.model_dump()
+    target_jid = payload.pop("journal_id", None) or journal_id
+    try:
+        return storage.save_journal_entry(payload, journal_id=target_jid)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.post("/api/storage/journal/snapshots")
+async def upload_journal_snapshot(req: NoteSnapshotUploadRequest):
+    try:
+        return storage.save_journal_snapshot(req.image_data_url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/storage/journal/snapshots/{filename}")
+async def get_journal_snapshot(filename: str):
+    path = storage.get_journal_snapshot_path(filename)
+    if path is None:
+        raise HTTPException(status_code=404, detail="Snapshot not found")
+    return _snapshot_file_response(path)
+
+
+@app.delete("/api/storage/journal/snapshots/{filename}")
+async def delete_journal_snapshot(filename: str):
+    deleted = storage.delete_journal_snapshot(filename)
+    return {"deleted": deleted, "filename": filename}
+
+
+@app.delete("/api/storage/journal/{entry_id}")
+async def delete_journal_entry(
+    entry_id: str,
+    journal_id: str | None = Query(default=None),
+):
+    try:
+        deleted = storage.delete_journal_entry(entry_id, journal_id=journal_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Journal entry not found")
+    return {"deleted": True, "id": entry_id}
+
+
+# ---------------- AI Assistant Endpoints ----------------
 
 
 @app.get("/api/ai/settings")
@@ -712,14 +926,10 @@ async def get_ai_settings():
 
 @app.post("/api/ai/settings")
 async def save_ai_settings(req: AISettingsRequest):
-    saved = storage.save_ai_settings(
-        api_key=req.api_key,
-        clear_api_key=req.clear_api_key,
-        model=req.model,
-        thinking_level=req.thinking_level,
-        active_skill_ids=req.active_skill_ids,
-        panel_open=req.panel_open,
-    )
+    try:
+        saved = storage.save_ai_settings(**req.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {
         **saved,
         "available_models": AVAILABLE_MODELS,
@@ -796,6 +1006,7 @@ async def ai_chat(req: AIChatRequest, request: Request):
     if _wants_ndjson(request):
         return _stream_ai_turn(
             lambda on_status: ai_agent.start_chat(
+                connection=req.connection,
                 session_id=req.session_id,
                 message=req.message,
                 model=req.model,
@@ -805,10 +1016,11 @@ async def ai_chat(req: AIChatRequest, request: Request):
                 snapshot_base64=req.snapshot_base64,
                 on_status=on_status,
             ),
-            "Gemini request failed",
+            "AI request failed",
         )
     try:
         return await ai_agent.start_chat(
+            connection=req.connection,
             session_id=req.session_id,
             message=req.message,
             model=req.model,
@@ -820,7 +1032,7 @@ async def ai_chat(req: AIChatRequest, request: Request):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Gemini request failed: {exc}")
+        raise HTTPException(status_code=502, detail=f"AI request failed: {exc}")
 
 
 @app.post("/api/ai/tool-results")
@@ -837,7 +1049,7 @@ async def ai_tool_results(req: AIToolResultsRequest, request: Request):
                 chart_context=req.chart_context,
                 on_status=on_status,
             ),
-            "Gemini tool turn failed",
+            "AI tool turn failed",
         )
     try:
         return await ai_agent.submit_tool_results(
@@ -853,7 +1065,7 @@ async def ai_tool_results(req: AIToolResultsRequest, request: Request):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Gemini tool turn failed: {exc}")
+        raise HTTPException(status_code=502, detail=f"AI tool turn failed: {exc}")
 
 
 @app.post("/api/ai/reset")
@@ -1060,6 +1272,17 @@ DIST_DIR = ROOT_DIR / "frontend" / "dist"
 DIST_ASSETS_DIR = DIST_DIR / "assets"
 if DIST_ASSETS_DIR.is_dir():
     app.mount("/assets", _CachedStaticFiles(directory=str(DIST_ASSETS_DIR)), name="frontend-assets")
+
+
+@app.get("/journal", include_in_schema=False)
+async def serve_journal_page():
+    journal_file = DIST_DIR / "journal.html"
+    if not journal_file.is_file():
+        raise HTTPException(
+            status_code=404,
+            detail="Frontend build not found. Run setup.bat or npm run build.",
+        )
+    return FileResponse(str(journal_file))
 
 
 @app.get("/{full_path:path}", include_in_schema=False)

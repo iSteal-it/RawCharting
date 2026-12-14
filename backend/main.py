@@ -4,6 +4,8 @@ import asyncio
 import json
 import os
 import signal
+import time
+from concurrent.futures import ProcessPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
@@ -16,10 +18,12 @@ from pydantic import BaseModel, Field
 from starlette.middleware.gzip import GZipMiddleware
 
 import news_service
+import trading
+import requests
 import storage
 from ai_agent import AVAILABLE_MODELS, THINKING_LEVELS, GeminiChartAgent
 from config import ROOT_DIR, ensure_data_dirs, load_config
-from mt5_bridge import RawChartingMT5Bridge, RawChartingMT5Error
+from mt5_bridge import RawChartingMT5Bridge, RawChartingMT5Error, read_journal_terminal
 from updater import RESTART_FLAG_FILE, UpdateManager
 
 cfg = load_config()
@@ -38,6 +42,8 @@ class ClientSubscription:
     watchlist_active: bool = True
     tab_visible: bool = True
     last_watchlist_text: str | None = None
+    alert_symbols: frozenset[str] = frozenset()
+    demo_symbols: frozenset[str] = frozenset()
 
 
 class LiveHub:
@@ -85,6 +91,8 @@ class LiveHub:
         replay_active: bool | None = None,
         watchlist_active: bool | None = None,
         tab_visible: bool | None = None,
+        alert_symbols: list[str] | None = None,
+        demo_symbols: list[str] | None = None,
     ) -> None:
         should_wake = False
         async with self._lock:
@@ -103,6 +111,13 @@ class LiveHub:
                 sub.tf = next_tf
             if replay_active is not None:
                 sub.replay_active = bool(replay_active)
+            if alert_symbols is not None:
+                sub.alert_symbols = frozenset(s for s in alert_symbols if isinstance(s, str) and 0 < len(s) <= 128)
+                should_wake = True
+            if demo_symbols is not None:
+                sub.demo_symbols = frozenset(s for s in demo_symbols if isinstance(s,str) and 0 < len(s) <= 128)
+                sub.last_watchlist_text = None
+                should_wake = True
             if watchlist_active is not None:
                 next_wl = bool(watchlist_active)
                 if next_wl and not sub.watchlist_active:
@@ -138,7 +153,9 @@ class LiveHub:
                     await asyncio.sleep(0.05)
                     continue
 
-                # Active-symbols-only rule: only non-replay open chart(s) + watchlist when subscribed.
+                # Alerts share one quote per symbol across all connected charts.
+                alert_symbols = {s for _, sub in clients_snapshot for s in sub.alert_symbols}
+                prices = {}
                 chart_targets: set[tuple[str, str]] = {
                     (sub.symbol, sub.tf)
                     for _, sub in clients_snapshot
@@ -146,6 +163,10 @@ class LiveHub:
                 }
                 need_watchlist = any(sub.watchlist_active for _, sub in clients_snapshot)
                 watchlist_symbols = storage.get_watchlist() if need_watchlist else []
+                demo_symbols = {s for _, sub in clients_snapshot if sub.watchlist_active and not sub.replay_active
+                                for s in sub.demo_symbols if s != sub.symbol}
+                if demo_symbols:
+                    watchlist_symbols = list(dict.fromkeys([*sorted(demo_symbols), *watchlist_symbols]))
 
                 watchlist_partial = False
                 try:
@@ -153,7 +174,9 @@ class LiveHub:
                         bridge.poll_active_snapshot_sync,
                         chart_targets,
                         watchlist_symbols,
+                        alert_symbols,
                     )
+                    prices = snapshot.get("alert_prices", {})
                     status_payload = snapshot["status"]
                     chart_updates = snapshot["chart_updates"]
                     watchlist_items = snapshot["watchlist_items"]
@@ -209,6 +232,11 @@ class LiveHub:
                 for cid, sub in clients_snapshot:
                     try:
                         await sub.websocket.send_text(status_text)
+                        if sub.alert_symbols and prices:
+                            await sub.websocket.send_json({
+                                "type": "alert_prices",
+                                "prices": {s: prices[s] for s in sub.alert_symbols if s in prices},
+                            })
                         if not sub.replay_active:
                             key = (sub.symbol, sub.tf)
                             chart_msg = chart_updates.get(key)
@@ -233,7 +261,7 @@ class LiveHub:
 
                 # 1s cadence while any client tab is visible; relax to 4s when backgrounded.
                 any_visible = any(sub.tab_visible for _, sub in clients_snapshot)
-                cadence = 1.0 if any_visible else 4.0
+                cadence = 1.0 if any_visible or alert_symbols or demo_symbols else 4.0
                 self._wake_event.clear()
                 try:
                     await asyncio.wait_for(self._wake_event.wait(), timeout=cadence)
@@ -249,6 +277,9 @@ hub = LiveHub()
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     ensure_data_dirs()
+    _app.state.journal_pool = ProcessPoolExecutor(max_workers=1)
+    _app.state.trade_pool = ProcessPoolExecutor(max_workers=1)
+    _app.state.management = None
     await updater.start_launch_check()
     news_prewarm_task = asyncio.create_task(news_service.prewarm_feeds())
     try:
@@ -260,6 +291,10 @@ async def lifespan(_app: FastAPI):
                 await news_prewarm_task
             except asyncio.CancelledError:
                 pass
+        _app.state.journal_pool.shutdown(wait=False, cancel_futures=True)
+        if _app.state.management:
+            _app.state.management.cancel()
+        _app.state.trade_pool.shutdown(wait=False, cancel_futures=True)
         await hub.stop_all()
         await bridge.run(bridge.shutdown_sync)
 
@@ -274,7 +309,7 @@ class _SelectiveGZipMiddleware:
     async def __call__(self, scope, receive, send) -> None:
         if scope.get("type") == "http":
             path = str(scope.get("path") or "")
-            if path not in ("/api/ai/chat", "/api/ai/tool-results"):
+            if path not in ("/api/ai/chat", "/api/ai/journal", "/api/ai/tool-results"):
                 await self.gzip_app(scope, receive, send)
                 return
         await self.app(scope, receive, send)
@@ -371,6 +406,7 @@ class JournalSetActiveRequest(BaseModel):
 
 
 class JournalEntrySaveRequest(BaseModel):
+    terminal_path: str | None = None
     id: str | None = None
     journal_id: str | None = None
     title: str = ""
@@ -391,6 +427,8 @@ class JournalEntrySaveRequest(BaseModel):
     swap: float | None = None
     fee: float | None = None
     pips: float | None = None
+    pip_rule: str = ""
+    pip_manual: bool = False
     reason: str = ""
     open_time: int | None = None
     close_time: int | None = None
@@ -419,7 +457,21 @@ class JournalSettingsRequest(BaseModel):
     journal_timezone: str | None = None
 
 
+class JournalPipRequest(BaseModel):
+    journal_id: str = Field(min_length=1)
+    sizes: dict[str, float | None]
+    overrides: dict[str, float]
+    visible: bool
+
+
+class JournalTerminalRequest(BaseModel):
+    journal_id: str
+    path: str
+    account_key: str
+
+
 class JournalMt5SyncRequest(BaseModel):
+    terminal_path: str
     account_key: str
     journal_id: str | None = None
     trades: list[dict[str, Any]] = Field(default_factory=list)
@@ -449,6 +501,7 @@ class SkillSaveRequest(BaseModel):
 class AIChatRequest(BaseModel):
     connection: str | None = None
     session_id: str | None = None
+    history: list[dict[str, str]] = Field(default_factory=list)
     message: str
     model: str | None = None
     thinking_level: str | None = None
@@ -505,9 +558,52 @@ class ToggleNewsSourceRequest(BaseModel):
     enabled: bool
 
 
+async def _journal_read(path: str, history=None):
+    result, error = await asyncio.get_running_loop().run_in_executor(
+        app.state.journal_pool, read_journal_terminal, path, history
+    )
+    if error:
+        raise HTTPException(status_code=503, detail=error)
+    return result
+
+
+@app.get("/api/journal/terminal-status")
+async def journal_terminal_status(path: str):
+    return await _journal_read(path)
+
+
 @app.get("/api/status")
 async def get_status(reset: bool = Query(default=False)):
     return await bridge.run(bridge.get_status_sync, reset_if_missing=reset)
+
+
+_calendar_lock = asyncio.Lock()
+_calendar_cache = {}
+_calendar_retry = 0.0
+
+
+@app.get("/api/economic-calendar")
+async def economic_calendar():
+    global _calendar_cache, _calendar_retry
+    async with _calendar_lock:
+        if time.monotonic() >= _calendar_retry:
+            try:
+                response = await asyncio.to_thread(
+                    requests.get, "https://showmytrades.com/api/public/calendar/v1",
+                    params={"days": 7, "impact": "all"}, timeout=10)
+                response.raise_for_status()
+                data = response.json()
+                if not isinstance(data, dict) or not isinstance(data.get("events"), list):
+                    raise ValueError("Unexpected calendar format")
+                _calendar_cache = dict(events=data["events"], updated=data.get("generated_at"), stale=False)
+                _calendar_retry = time.monotonic() + 900
+            except (requests.RequestException, ValueError):
+                _calendar_retry = time.monotonic() + 60
+                if _calendar_cache:
+                    _calendar_cache["stale"] = True
+        if not _calendar_cache:
+            raise HTTPException(503, "Calendar unavailable. Retry in a minute.")
+        return _calendar_cache
 
 
 @app.get("/api/terminals")
@@ -515,11 +611,64 @@ async def get_terminals():
     return await bridge.run(bridge.list_terminals_sync)
 
 
+_trade_lock = asyncio.Lock()
+
+
+async def _manage_positions():
+    while True:
+        await asyncio.sleep(1)
+        async with _trade_lock:
+            try:
+                chart = trading.identity(await bridge.run(bridge.get_status_sync))
+            except (ValueError, RawChartingMT5Error):
+                chart = None
+            active = await asyncio.get_running_loop().run_in_executor(
+                app.state.trade_pool, trading.service_plans, chart)
+            if not active:
+                return
+
+
+@app.post("/api/trading/{action}")
+async def trading_request(action: str, req: trading.TradeRequest, request: Request):
+    origins = {f"http://{host}:{port}" for host in ("127.0.0.1", "localhost")
+               for port in (_frontend_port, _backend_port)}
+    if (request.headers.get("origin") not in origins or request.headers.get("x-chart-trading") != "1"
+            or request.url.hostname not in ("localhost", "127.0.0.1")):
+        raise HTTPException(403, "Use the local chart trading panel.")
+    if action not in {"snapshot", "history", "review", "send"}:
+        raise HTTPException(404, "Unknown trading action.")
+    loop = asyncio.get_running_loop()
+    pool = app.state.trade_pool
+
+    async def verify_chart():
+        status = await bridge.run(bridge.get_status_sync)
+        if trading.identity(status) != req.chart:
+            raise ValueError("Chart account changed. Reopen the account selector.")
+
+    try:
+        if action in {"send", "review"}:
+            async with _trade_lock:
+                await verify_chart()
+                exact = await bridge.run(bridge._find_broker_symbol_sync, req.symbol)
+                if not exact or exact.name != req.symbol:
+                    raise ValueError("Open the exact MT5 symbol on the chart before trading.")
+                response = await loop.run_in_executor(pool, trading.trade, action, req)
+                running = app.state.management
+                if response.get("managed") and (not running or running.done()):
+                    app.state.management = asyncio.create_task(_manage_positions())
+                return response
+        await verify_chart()
+        return await loop.run_in_executor(pool, trading.trade, action, req)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
 @app.post("/api/terminals/select")
 async def select_terminal(req: TerminalSelectRequest):
     bridge.begin_chart_request()
     try:
-        return await bridge.run(bridge.switch_terminal_sync, req.path, make_default=req.make_default)
+        async with _trade_lock:
+            return await bridge.run(bridge.switch_terminal_sync, req.path, make_default=req.make_default)
     except RawChartingMT5Error as exc:
         code = 400 if exc.code == "INVALID_TERMINAL" else 503
         raise HTTPException(status_code=code, detail={"code": exc.code, "message": exc.message})
@@ -584,6 +733,7 @@ async def get_symbol_specs(symbols: str = Query(default="")):
 @app.get("/api/bars")
 async def get_bars(
     request: Request,
+    linked: bool = False,
     symbol: str = Query(...),
     tf: str = Query(default="1h"),
     count: int = Query(default=5000, ge=1, le=50000),
@@ -591,7 +741,8 @@ async def get_bars(
 ):
     if await request.is_disconnected():
         raise HTTPException(status_code=499, detail={"code": "CANCELLED", "message": "Client disconnected"})
-    primary_seq = bridge.next_primary_bars_seq() if to_ms is None else None
+    # A linked pane must never supersede an in-flight load on the primary chart.
+    primary_seq = bridge.next_primary_bars_seq() if not linked and to_ms is None else None
     bridge.begin_chart_request()
     try:
         return await bridge.run(bridge.get_bars_sync, symbol, tf, count, to_ms, primary_seq)
@@ -611,9 +762,12 @@ async def get_trade_history(
     from_ms: int = Query(...),
     to_ms: int = Query(...),
     include_open: bool = Query(default=True),
+    journal_terminal: str | None = None,
 ):
     if await request.is_disconnected():
         raise HTTPException(status_code=499, detail={"code": "CANCELLED", "message": "Client disconnected"})
+    if journal_terminal is not None:
+        return await _journal_read(journal_terminal, (symbol, from_ms, to_ms, include_open))
     try:
         return await bridge.run(
             bridge.get_trade_history_sync,
@@ -704,12 +858,19 @@ async def delete_indicator(indicator_id: str):
 
 
 @app.get("/api/storage/notes")
-async def get_notes():
+def get_notes(summary: bool = False, ids: str = "", search: str = ""):
+    if ids:
+        keys = ids.split(",")
+        if len(keys) > 40:
+            raise HTTPException(status_code=400, detail="Request at most 40 notes at once.")
+        return {"notes": storage.note_bodies(keys)}
+    if summary:
+        return {"notes": storage.note_index(search)}
     return {"notes": storage.list_notes()}
 
 
 @app.post("/api/storage/notes")
-async def save_note(req: NoteSaveRequest):
+def save_note(req: NoteSaveRequest):
     return storage.save_note(
         title=req.title,
         content_html=req.content_html,
@@ -742,7 +903,7 @@ async def delete_note_snapshot(filename: str):
 
 
 @app.delete("/api/storage/notes/{note_id}")
-async def delete_note(note_id: str):
+def delete_note(note_id: str):
     deleted = storage.delete_note(note_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Note not found")
@@ -813,12 +974,16 @@ async def delete_journal(journal_id: str):
     return result
 
 
-@app.get("/api/storage/journal/settings")
-async def get_journal_settings(journal_id: str | None = Query(default=None)):
+def _require_journal_settings(journal_id: str | None) -> dict:
     try:
         return storage.get_journal_settings(journal_id=journal_id)
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/storage/journal/settings")
+async def get_journal_settings(journal_id: str | None = Query(default=None)):
+    return _require_journal_settings(journal_id)
 
 
 @app.post("/api/storage/journal/settings")
@@ -839,8 +1004,84 @@ async def save_journal_settings(
         raise HTTPException(status_code=404, detail=str(exc))
 
 
+@app.post("/api/storage/journal/pips")
+async def recalculate_pips(req: JournalPipRequest):
+    try:
+        return storage.recalculate_journal_pips(req.journal_id, req.sizes,
+                                                overrides=req.overrides, visible=req.visible)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/storage/journal/terminal")
+async def bind_journal_terminal(req: JournalTerminalRequest):
+    status = await _journal_read(req.path)
+    login, server = status.get("account_login"), status.get("server")
+    if not status["connected"] or not login or not server or f"{login}|{server}" != req.account_key:
+        raise HTTPException(status_code=409, detail="MT5 account changed or disconnected. Select it again.")
+    try:
+        return storage.bind_journal_terminal(req.journal_id, status["active_terminal_path"], req.account_key)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+@app.get("/api/storage/journal/equity")
+async def journal_equity(journal_id: str, account: str):
+    if not journal_id.strip():
+        raise HTTPException(400, "Select a journal.")
+    settings = _require_journal_settings(journal_id)
+    lock = settings.get("mt5_binding")
+    if not lock or lock["account_key"] != account:
+        raise HTTPException(409, "Select the locked MT5 journal.")
+    cfg = settings["accounts"].get(account, {})
+    start = cfg.get("start_entry_time_ms") or cfg.get("start_date_ms") or 0
+    end = min(int(time.time()*1000), cfg.get("last_synced_at") or 0)
+    if cfg.get("end_mode") == "custom":
+        end = min(end, cfg.get("end_date_ms") or end)
+    windows = {}
+    for row in await asyncio.to_thread(storage.journal_price_ranges, journal_id, account):
+        lo, hi = max(start, row["open_time"]), min(end, row["close_time"] or end)
+        if lo >= hi:
+            continue
+        symbol = row["symbol"]
+        a, b = windows.get(symbol, (lo, hi))
+        windows[symbol] = (min(a, lo), max(b, hi))
+    if len(windows) > 60:
+        raise HTTPException(400, "Narrow the date range to 60 symbols or fewer.")
+    for step in (1, 5, 15, 30, 60, 240):
+        counts = [(b-a)//(60000*step)+3 for a,b in windows.values()]
+        if sum(counts) <= 120000 and max(counts, default=0) <= 49999:
+            break
+    else:
+        raise HTTPException(400, "Narrow the date range for floating equity.")
+    return await _journal_read(lock["path"], {"account": account, "equity": windows, "step": step})
+
+
+@app.get("/api/storage/journal/replay")
+async def journal_replay(journal_id: str, entry_id: str, timeframe: str = "1m"):
+    if timeframe not in ("1m", "5m", "15m", "30m", "1h", "4h", "1D"):
+        raise HTTPException(400, "Unsupported replay timeframe.")
+    settings = _require_journal_settings(journal_id)
+    lock = settings.get("mt5_binding")
+    matches = await asyncio.to_thread(storage.journal_price_ranges, journal_id, lock["account_key"], entry_id) if lock else []
+    trade = matches[0] if matches else None
+    if not trade or not trade["close_time"] or trade["open_time"] > trade["close_time"]:
+        raise HTTPException(status_code=400, detail="Choose a closed trade from the locked account.")
+    return await _journal_read(lock["path"], {"account": lock["account_key"], "symbol": trade["symbol"],
+                                              "start": trade["open_time"], "end": trade["close_time"],
+                                              "timeframe": timeframe})
+
+
+@app.post("/api/storage/journal/restore")
+def restore_journal(payload: dict):
+    try:
+        return storage.restore_journal_copy(payload)
+    except (TypeError, KeyError, ValueError, AttributeError, OverflowError) as exc:
+        raise HTTPException(status_code=400, detail="Invalid or incomplete journal archive.") from exc
+
+
 @app.post("/api/storage/journal/sync-mt5")
-async def sync_mt5_journal(
+def sync_mt5_journal(
     req: JournalMt5SyncRequest,
     journal_id: str | None = Query(default=None),
 ):
@@ -848,6 +1089,7 @@ async def sync_mt5_journal(
         return storage.bulk_sync_mt5_journal_entries(
             req.account_key,
             req.trades,
+            terminal_path=req.terminal_path,
             prune_stale_open=req.prune_stale_open,
             journal_id=req.journal_id or journal_id,
         )
@@ -856,7 +1098,7 @@ async def sync_mt5_journal(
 
 
 @app.get("/api/storage/journal")
-async def get_journal_entries(journal_id: str | None = Query(default=None)):
+def get_journal_entries(journal_id: str | None = Query(default=None)):
     try:
         return {"entries": storage.list_journal_entries(journal_id=journal_id)}
     except ValueError as exc:
@@ -864,7 +1106,7 @@ async def get_journal_entries(journal_id: str | None = Query(default=None)):
 
 
 @app.post("/api/storage/journal")
-async def save_journal_entry(
+def save_journal_entry(
     req: JournalEntrySaveRequest,
     journal_id: str | None = Query(default=None),
 ):
@@ -1001,6 +1243,22 @@ def _stream_ai_turn(coro_factory, error_prefix: str) -> StreamingResponse:
     )
 
 
+class JournalChatRequest(BaseModel):
+    snapshot_base64: str | None = None
+    active_skill_ids: list[str] | None = None
+    journal_id: str
+    connection: str
+    message: str
+    history: list[dict[str, str]]
+    context: dict
+
+
+@app.post("/api/ai/journal")
+async def journal_chat(req: JournalChatRequest):
+    return _stream_ai_turn(lambda on_status: ai_agent.journal_chat(
+        **req.model_dump(), on_status=on_status), "AI request failed")
+
+
 @app.post("/api/ai/chat")
 async def ai_chat(req: AIChatRequest, request: Request):
     if _wants_ndjson(request):
@@ -1008,6 +1266,7 @@ async def ai_chat(req: AIChatRequest, request: Request):
             lambda on_status: ai_agent.start_chat(
                 connection=req.connection,
                 session_id=req.session_id,
+                history=req.history,
                 message=req.message,
                 model=req.model,
                 thinking_level=req.thinking_level,
@@ -1022,6 +1281,7 @@ async def ai_chat(req: AIChatRequest, request: Request):
         return await ai_agent.start_chat(
             connection=req.connection,
             session_id=req.session_id,
+            history=req.history,
             message=req.message,
             model=req.model,
             thinking_level=req.thinking_level,
@@ -1217,6 +1477,10 @@ async def ws_live(
                     cid,
                     replay_active=bool(msg.get("active", False)),
                 )
+            elif msg_type == "demo_symbols" and isinstance(msg.get("symbols"), list):
+                await hub.update_client(cid, demo_symbols=msg["symbols"])
+            elif msg_type == "alerts" and isinstance(msg.get("symbols"), list):
+                await hub.update_client(cid, alert_symbols=msg["symbols"])
             elif msg_type == "watchlist":
                 await hub.update_client(
                     cid,

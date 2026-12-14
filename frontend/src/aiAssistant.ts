@@ -1,3 +1,5 @@
+import { appendPagedRows, createPager } from './journalPager';
+import { deleteChat, listChats, readChat, saveMessage, type ChatMessage, type ChatPreview } from './chatHistory';
 import type {
   DrawingTypeKey,
   IndicatorHandle,
@@ -74,6 +76,7 @@ export interface AIAssistantDeps {
 }
 
 export interface AIAssistantHandle {
+  resetChat: () => void;
   setOpen: (open: boolean, persist?: boolean) => void;
   openAndPrompt: (payload: {
     prompt: string;
@@ -257,11 +260,31 @@ function formatCompactBarsPayload(
   };
 }
 
-export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
+interface JournalAssistant {
+  id: () => string;
+  name: () => string;
+  context: () => object;
+  symbol: () => string;
+  snapshot: () => Promise<string|null>;
+}
+
+export function initAIAssistant(host: AIAssistantDeps | {
+  journal: JournalAssistant; onRequestClose: () => void; onRequestOpen?: () => void;
+}): AIAssistantHandle {
+  const journal = 'journal' in host ? host.journal : null;
+  function chartHost() {
+    if ('journal' in host) throw new Error('Chart actions are unavailable in the journal.');
+    return host;
+  }
+  const history: {role:string; text:string}[] = [];
+  let generation = 0;
   const ui = {
     panel: byId<HTMLElement>('ai-panel'),
     closeBtn: byId<HTMLButtonElement>('ai-close-btn'),
     newChatBtn: byId<HTMLButtonElement>('ai-new-chat-btn'),
+    historyBtn: byId<HTMLButtonElement>('ai-history-btn'),
+    archive: byId<HTMLElement>('ai-history'),
+    list: byId<HTMLElement>('ai-history-list'),
     skillsBtn: byId<HTMLButtonElement>('ai-skills-btn'),
     keyToggleBtn: byId<HTMLButtonElement>('ai-key-toggle-btn'),
 
@@ -307,6 +330,14 @@ export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
   };
 
   let settings: AISettings | null = null;
+  if (journal) {
+    ui.promptInput.placeholder = 'Ask about this journal or mention @skill…';
+    ui.snapshotBtn.title = 'Attach the selected entry’s first snapshot or choose an image';
+    ui.snapshotImg.alt = 'Snapshot attachment';
+    ui.snapshotPreview.querySelector('.ai-snapshot-label')!.textContent = 'Snapshot attached';
+    ui.newsBtn.title = 'Analyze recent news for the selected trade symbol';
+    ui.keyBox.querySelector('small')!.textContent = 'Keys are stored locally in plain text. Connection and skills are shared with the chart. Chart tools apply only on the chart.';
+  }
   let savedSkills: SavedSkill[] = [];
   let editingSkillId: string | null = null;
   let sessionId: string | null = null;
@@ -321,6 +352,7 @@ export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
     if (!hydratePromise) {
       hydratePromise = Promise.all([api.getAISettings(), api.getSkills()])
         .then(([loadedSettings, loadedSkills]) => {
+          if (journal && settings && (settings.connection !== loadedSettings.connection || settings.model !== loadedSettings.model)) resetChat();
           settings = loadedSettings;
           savedSkills = loadedSkills.skills;
           hydrated = true;
@@ -345,11 +377,18 @@ export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
     if (open) {
       void ensureHydrated();
     }
+    if (journal) {
+      if (!open) {
+        hydrated = false;
+        ui.keyInput.value = '';
+      }
+      return;
+    }
     if (persist && settings) {
       settings.panel_open = open;
       void api.saveAISettings({ panel_open: open }).catch(() => null);
     }
-    requestAnimationFrame(() => deps.chart.resize());
+    requestAnimationFrame(() => chartHost().chart.resize());
   }
 
   function showConnection(open: boolean) {
@@ -423,7 +462,8 @@ export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
       return;
     }
 
-    for (const sk of savedSkills) {
+    appendPagedRows(ui.skillsStrip, 'AI skills', savedSkills.length, i => {
+      const sk = savedSkills[i];
       const chip = document.createElement('button');
       chip.type = 'button';
       const isActive = activeSet.has(sk.id);
@@ -435,11 +475,16 @@ export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
         const next = new Set(settings.active_skill_ids);
         if (next.has(sk.id)) next.delete(sk.id);
         else next.add(sk.id);
-        settings = await api.saveAISettings({ active_skill_ids: Array.from(next) });
+        const saved = await api.saveAISettings({ active_skill_ids: Array.from(next) });
+        if (journal && (settings.connection !== saved.connection || settings.model !== saved.model)) {
+          resetChat();
+          settings = saved;
+          syncSettingsUI();
+        } else settings = saved;
         renderSkillsStrip();
       });
-      ui.skillsStrip.appendChild(chip);
-    }
+      return chip;
+    });
   }
 
   function renderEmptyStateIfNeeded(): void {
@@ -453,6 +498,12 @@ export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
       <button class="tb-btn" type="button">Mark support and resistance</button>
       <button class="tb-btn" type="button">Write a Pine indicator</button>
     `;
+    if (journal) {
+      empty.querySelector('p')!.textContent = 'Send shares all saved trades, balances, cashflows, equity, text notes and reviews in “' +
+        journal.name() + '” with the selected model, along with enabled skills and any image you attach.';
+      const prompts = ['Review my last 10 trades', 'Compare trading sessions', 'Find recurring mistakes'];
+      empty.querySelectorAll('button').forEach((button,i) => button.textContent = prompts[i]);
+    }
     empty.querySelectorAll('button').forEach(button => {
       button.onclick = () => {
         ui.promptInput.value = button.textContent || '';
@@ -462,13 +513,126 @@ export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
     ui.messages.appendChild(empty);
   }
 
-  function appendUserMessage(text: string, snapshotUrl?: string | null): void {
+  const scope = () => journal ? 'journal:'+journal.id() : 'chart';
+  let currentChat: ChatPreview | null = null;
+  let archiveVersion = 0;
+  const pager = createPager('Chat history', page => void showHistory(page));
+  ui.archive.append(pager.node);
+  function closeHistory() {
+    archiveVersion++;
+    ui.archive.hidden = true;
+    ui.list.replaceChildren();
+    ui.historyBtn.setAttribute('aria-expanded','false');
+    ui.historyBtn.classList.remove('active');
+  }
+  function renderMessage(message:ChatMessage) {
+    return message.role==='user' ? userMessage(message.text,message.snapshotUrl) : assistantMessage(message);
+  }
+  function appendMessage(message:ChatMessage) {
+    if (!currentChat && message.role==='user') {
+      currentChat={id:crypto.randomUUID(),scope:scope(),title:message.text.slice(0,100),
+        preview:'',count:0,updated:0,sessionId:null};
+    }
+    if(currentChat) {
+      currentChat={...currentChat,updated:Date.now(),count:currentChat.count+1,sessionId,
+        preview:message.text.replace(/\s+/g,' ').slice(0,140)};
+      void saveMessage(currentChat,message).catch(()=>showAppToast('Chat could not be saved. Check browser storage or reopen the chat.','warn'));
+    }
     ui.messages.querySelector('.ai-empty')?.remove();
+    ui.messages.append(renderMessage(message));
+    ui.messages.scrollTop=ui.messages.scrollHeight;
+  }
+  async function openChat(id:string) {
+    if(busy) return;
+    const token=++archiveVersion;
+    try {
+      const {chat,messages}=await readChat(id);
+      if(token!==archiveVersion || chat.scope!==scope() || busy) return;
+      resetChat();
+      currentChat=chat;
+      sessionId=chat.sessionId;
+      history.push(...messages.filter(m=>!m.isError).slice(-12).map(({role,text})=>({role,text})));
+      ui.messages.replaceChildren(...messages.map(renderMessage));
+      ui.messages.scrollTop=ui.messages.scrollHeight;
+      ui.promptInput.focus();
+    } catch {
+      if(token===archiveVersion) showAppToast('Could not open this chat.','warn');
+    }
+  }
+  function previewRow(chat:ChatPreview,page:number) {
+    const row=document.createElement('div');
+    row.className='chat-history-row';
+    row.innerHTML=`<button class="chat-history-open"><strong></strong><span></span><small></small></button>
+      <button class="chat-history-delete" title="Delete chat"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg></button>`;
+    const [open,remove]=row.querySelectorAll('button');
+    open.querySelector('strong')!.textContent=chat.title;
+    open.querySelector('span')!.textContent=chat.count>1?chat.preview:'';
+    open.querySelector('small')!.textContent=new Date(chat.updated).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'})+
+      ' · '+chat.count+(chat.count===1?' message':' messages');
+    open.setAttribute('aria-current',String(chat.id===currentChat?.id));
+    open.onclick=()=>chat.id===currentChat?.id ? closeHistory() : void openChat(chat.id);
+    remove.setAttribute('aria-label','Delete chat '+chat.title);
+    remove.onclick=async()=>{
+      if(!confirm('Permanently delete “'+chat.title+'” and all its messages?')) return;
+      const token=++archiveVersion;
+      try {
+        await deleteChat(chat.id);
+        if(chat.sessionId) void api.aiReset(chat.sessionId).catch(()=>null);
+        if(token!==archiveVersion) return;
+        if(currentChat?.id===chat.id) resetChat();
+        void showHistory(page);
+      } catch { showAppToast('Could not delete this chat.','warn'); }
+    };
+    return row;
+  }
+  async function showHistory(page=0) {
+    const token=++archiveVersion;
+    ui.archive.hidden=false;
+    ui.historyBtn.classList.add('active');
+    ui.historyBtn.setAttribute('aria-expanded','true');
+    ui.list.textContent='Loading chats…';
+    pager.node.hidden=true;
+    try {
+      const data=await listChats(scope(),page);
+      if(token!==archiveVersion) return;
+      ui.list.replaceChildren(...data.rows.map(chat=>previewRow(chat,data.page)));
+      if(!data.rows.length) ui.list.textContent='No saved chats yet. Send a message to start one.';
+      ui.list.scrollTop=0;
+      pager.update(data.page,data.pages);
+    } catch {
+      if(token===archiveVersion) ui.list.textContent='Could not read chat history from this browser.';
+    }
+  }
+  ui.historyBtn.onclick=()=>ui.archive.hidden?void showHistory():closeHistory();
+  byId('ai-history-back').onclick=closeHistory;
+  // Keep only a display-sized copy in the transcript. The request still gets the original.
+  function transcriptImage(original: string | null) {
+    const img = ui.snapshotImg;
+    if (!original || !img.complete || !img.naturalWidth || img.src !== original) return original;
+    const scale = Math.min(1, 800 / img.naturalWidth, 360 / img.naturalHeight);
+    if (scale === 1) return original;
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return original;
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      const preview = canvas.toDataURL('image/jpeg', 0.84);
+      return preview.length < original.length ? preview : original;
+    } catch { return original; }
+  }
+  function appendUserMessage(text: string, snapshotUrl?: string | null) {
+    appendMessage({role:'user',text,snapshotUrl});
+  }
+  function userMessage(text: string, snapshotUrl?: string | null) {
     const msg = document.createElement('div');
     msg.className = 'ai-msg user';
     if (snapshotUrl) {
       const img = document.createElement('img');
       img.className = 'ai-msg-img';
+      img.decoding = 'async';
+      img.loading = 'lazy';
       img.src = snapshotUrl;
       img.alt = 'Chart snapshot';
       msg.appendChild(img);
@@ -476,8 +640,7 @@ export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
     const body = document.createElement('div');
     body.textContent = text;
     msg.appendChild(body);
-    ui.messages.appendChild(msg);
-    ui.messages.scrollTop = ui.messages.scrollHeight;
+    return msg;
   }
 
   function appendAssistantMessage(payload: {
@@ -487,7 +650,18 @@ export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
     notice?: string;
     isError?: boolean;
   }): void {
-    ui.messages.querySelector('.ai-empty')?.remove();
+    const { text, thoughts, notice, isError, actions } = payload;
+    const chips = actions?.map(a => {
+      const arg = a.args?.symbol || a.args?.timeframe || a.args?.query || a.args?.type ||
+        a.args?.action || (Array.isArray(a.args?.drawings) ? String(a.args.drawings.length) : '');
+      return { ok: a.ok, label: (a.ok ? '✓ ' : '✕ ') + a.name + (arg ? '(' + arg + ')' : '') };
+    });
+    appendMessage({role:'model',text,thoughts,notice,isError,chips});
+  }
+  function assistantMessage(payload: {
+    text: string; thoughts?: string; notice?: string; isError?: boolean;
+    chips?: {ok: boolean; label: string}[];
+  }) {
     const msg = document.createElement('div');
     msg.className = `ai-msg ${payload.isError ? 'error' : 'assistant'}`;
 
@@ -498,20 +672,13 @@ export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
       msg.appendChild(noticeChip);
     }
 
-    if (payload.actions && payload.actions.length > 0) {
+    if (payload.chips?.length) {
       const trace = document.createElement('div');
       trace.className = 'ai-actions-trace';
-      for (const a of payload.actions) {
+      for (const a of payload.chips) {
         const chip = document.createElement('span');
         chip.className = `ai-action-chip${a.ok ? '' : ' fail'}`;
-        const labelArg =
-          a.args?.symbol ||
-          a.args?.timeframe ||
-          a.args?.query ||
-          a.args?.type ||
-          a.args?.action ||
-          (Array.isArray(a.args?.drawings) ? `${a.args.drawings.length}` : '');
-        chip.textContent = `${a.ok ? '✓' : '✕'} ${a.name}${labelArg ? `(${labelArg})` : ''}`;
+        chip.textContent = a.label;
         trace.appendChild(chip);
       }
       msg.appendChild(trace);
@@ -538,11 +705,11 @@ export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
     }
     msg.appendChild(body);
 
-    ui.messages.appendChild(msg);
-    ui.messages.scrollTop = ui.messages.scrollHeight;
+    return msg;
   }
 
   function buildChartContext(): Record<string, any> {
+    const deps = chartHost();
     const mkt = deps.getActiveMarket();
     const vr = deps.chart.getVisibleRange();
     const mt5 = deps.getMt5Status();
@@ -582,6 +749,7 @@ export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
   ):
     | { ok: true; drawing: { id: string; type: string; anchors: Array<{ time: number; price: number }>; text?: string } }
     | { ok: false; error: string } {
+    const deps = chartHost();
     if (!spec || typeof spec !== 'object') {
       return { ok: false, error: 'Drawing entry must be an object.' };
     }
@@ -654,6 +822,7 @@ export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
   }
 
   async function switchAndWaitForChartAndIndicators(targetSym: string, targetTf: string): Promise<void> {
+    const deps = chartHost();
     const cur = deps.getActiveMarket();
     const cleanSym = targetSym.replace(/^rawcharting:/i, '').trim() || cur.symbol;
     const marketChanged = cleanSym !== cur.symbol || targetTf !== cur.timeframe;
@@ -725,6 +894,7 @@ export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
   }
 
   async function executeFrontendTool(call: AIToolCall): Promise<AIToolResultItem> {
+    const deps = chartHost();
     const args = call.args || {};
     const wrapOk = (response: Record<string, any>, imageBase64?: string | null): AIToolResultItem => ({
       id: call.id,
@@ -1141,14 +1311,14 @@ export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
 
   function setBusy(nextBusy: boolean, label = 'Thinking...'): void {
     busy = nextBusy;
-    ui.keySaveBtn.disabled = ui.keyClearBtn.disabled = ui.newChatBtn.disabled = busy;
+    ui.keySaveBtn.disabled = ui.keyClearBtn.disabled = ui.newChatBtn.disabled = ui.historyBtn.disabled = busy;
     ui.keyToggleBtn.disabled = ui.connection.disabled = busy;
     ui.sendBtn.textContent = nextBusy ? 'Stop' : 'Send';
     ui.busyLabel.textContent = label;
     ui.busyLabel.classList.toggle('hidden', !nextBusy);
   }
 
-  async function handleSendOrStop(): Promise<void> {
+  async function handleSendOrStop(newsSymbol?:string): Promise<void> {
     if (busy) {
       activeAbort?.abort();
       activeAbort = null;
@@ -1158,6 +1328,11 @@ export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
 
     const prompt = ui.promptInput.value.trim();
     if (!prompt && !pendingSnapshotDataUrl) return;
+    if (journal && !hydrated) {
+      const token=generation;
+      await ensureHydrated();
+      if (token!==generation || busy || !hydrated) return;
+    }
     if (!settings || (!settings.has_api_key && settings.provider !== 'custom')) {
       showConnection(true);
       ui.keyInput.focus();
@@ -1168,14 +1343,15 @@ export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
       return;
     }
 
-    const messageText = prompt || 'Please analyze this chart snapshot.';
+    const messageText = prompt || 'Please analyze this snapshot.';
     const attachedSnapshot = pendingSnapshotDataUrl;
+    const displaySnapshot = transcriptImage(attachedSnapshot);
     ui.promptInput.value = '';
     pendingSnapshotDataUrl = null;
     ui.snapshotPreview.classList.add('hidden');
     ui.snapshotImg.src = '';
 
-    appendUserMessage(messageText, attachedSnapshot);
+    appendUserMessage(messageText, displaySnapshot);
 
     const controller = new AbortController();
     activeAbort = controller;
@@ -1186,9 +1362,33 @@ export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
     const requestedModel = settings.model;
 
     try {
+      if (journal) {
+        const id = journal.id();
+        const context = journal.context();
+        let news;
+        if (newsSymbol) {
+          setBusy(true, 'Loading news…');
+          const feed = await api.getNews({symbol:newsSymbol,hours:24,pair_only:true,limit:20}, controller.signal);
+          news = feed.items.map(({title,summary,published_utc,source,url})=>({title,summary,published_utc,source,url}));
+          if (!news.length) throw Error('No matching news for '+newsSymbol+' in the last 24 hours.');
+        }
+        if (controller.signal.aborted || id !== journal.id()) return;
+        const res = await api.journalChat({
+          journal_id:id, connection:settings.connection, message:messageText,
+          history:history.slice(-12), context:{...context,news},
+          active_skill_ids:settings.active_skill_ids, snapshot_base64:attachedSnapshot,
+        },controller.signal, label=>{if (!controller.signal.aborted) setBusy(true,label);});
+        if (controller.signal.aborted || id !== journal.id()) return;
+        const text=res.text || '(Done)';
+        history.push({role:'user',text:messageText},{role:'model',text});
+        if (history.length > 12) history.splice(0, history.length - 12);
+        appendAssistantMessage({text,thoughts:res.thoughts,notice:res.notice});
+        return;
+      }
       let res = await api.aiChat(
         {
           session_id: sessionId,
+          history:history.slice(-12),
           connection: settings.connection,
           message: messageText,
           model: requestedModel,
@@ -1204,6 +1404,7 @@ export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
           }
         },
       );
+      if(controller.signal.aborted) return;
       sessionId = res.session_id;
       if (res.thoughts) allThoughts.push(res.thoughts);
       if (res.actions) allActions.push(...res.actions);
@@ -1249,15 +1450,18 @@ export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
           (res.model && res.model !== requestedModel
             ? `Handled by fallback model: ${res.model}`
             : undefined);
+        const text=res.text || '(Done)';
+        history.push({role:'user',text:messageText},{role:'model',text});
+        if(history.length>12) history.splice(0,history.length-12);
         appendAssistantMessage({
-          text: res.text || '(Done)',
+          text,
           thoughts: allThoughts.join('\n\n'),
           actions: allActions,
           notice,
         });
       }
     } catch (err: any) {
-      if (err?.name !== 'AbortError') {
+      if (!controller.signal.aborted && err?.name !== 'AbortError') {
         const msgText = err?.message || 'AI request failed.';
         if (msgText.toLowerCase().includes('session expired')) {
           sessionId = null;
@@ -1271,8 +1475,8 @@ export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
     } finally {
       if (activeAbort === controller) {
         activeAbort = null;
+        setBusy(false);
       }
-      setBusy(false);
     }
   }
 
@@ -1300,7 +1504,8 @@ export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
   function renderSavedSkillsList(): void {
     ui.skillSavedList.innerHTML = '';
     const activeSet = new Set(settings?.active_skill_ids ?? []);
-    for (const sk of savedSkills) {
+    appendPagedRows(ui.skillSavedList, 'Saved skills', savedSkills.length, i => {
+      const sk = savedSkills[i];
       const item = document.createElement('div');
       item.className = `ind-item${editingSkillId === sk.id ? ' editing' : ''}`;
 
@@ -1355,8 +1560,8 @@ export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
 
       actions.append(toggleBtn, editBtn, delBtn);
       item.append(top, actions);
-      ui.skillSavedList.appendChild(item);
-    }
+      return item;
+    }, savedSkills.findIndex(sk => sk.id === editingSkillId));
   }
 
   function openSkillsModal(skillToEdit: SavedSkill | null = null): void {
@@ -1431,24 +1636,38 @@ export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
 
   // ---------------- Controls & Events ----------------
   ui.closeBtn.addEventListener('click', () => {
-    if (deps.onRequestClose) {
-      deps.onRequestClose();
+    if (host.onRequestClose) {
+      host.onRequestClose();
     } else {
       setPanelOpen(false, true);
     }
   });
 
-  ui.newChatBtn.addEventListener('click', () => {
-    const prev = sessionId;
+  function resetChat() {
+    generation++;
+    activeAbort?.abort();
+    activeAbort=null;
+    setBusy(false);
+    history.length=0;
+    currentChat=null;
+    closeHistory();
+    ui.promptInput.value='';
+    pendingSnapshotDataUrl=null;
+    ui.snapshotImg.removeAttribute('src');
+    ui.snapshotPreview.classList.add('hidden');
     sessionId = null;
     ui.messages.innerHTML = '';
     renderEmptyStateIfNeeded();
-    if (prev) void api.aiReset(prev).catch(() => null);
+  }
+  ui.newChatBtn.addEventListener('click', () => {
+    resetChat();
+    ui.promptInput.focus();
     flashButtonConfirm(ui.newChatBtn);
     showAppToast('New AI conversation started');
   });
 
   async function toggleSettings() {
+    closeHistory();
     if (!settings) {
       await ensureHydrated();
       if (!settings) return;
@@ -1491,11 +1710,7 @@ export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
       });
       if (previous.connection !== settings.connection || previous.model !== settings.model ||
           previous.tools !== settings.tools || clear || ui.keyInput.value.trim()) {
-        const old = sessionId;
-        sessionId = null;
-        if (old) void api.aiReset(old).catch(() => null);
-        ui.messages.replaceChildren();
-        renderEmptyStateIfNeeded();
+        resetChat();
       }
       syncSettingsUI();
       if (clear) showConnection(true);
@@ -1513,15 +1728,19 @@ export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
   };
   ui.keyClearBtn.onclick = () => void saveConnection(true);
 
-  ui.snapshotBtn.addEventListener('click', () => {
-    const dataUrl = captureChartSnapshotDataUrl(deps.chart);
-    if (!dataUrl) return;
+  ui.snapshotBtn.addEventListener('click', async () => {
+    const token = generation;
+    let dataUrl;
+    try {
+      dataUrl = journal ? await journal.snapshot() : captureChartSnapshotDataUrl(chartHost().chart);
+    } catch (err) { showAppToast(String(err)); return; }
+    if (!dataUrl || generation!==token) return;
     pendingSnapshotDataUrl = dataUrl;
     ui.snapshotImg.src = dataUrl;
     ui.snapshotPreview.classList.remove('hidden');
     ui.promptInput.focus();
     flashButtonConfirm(ui.snapshotBtn);
-    showAppToast('Chart snapshot attached', 'success');
+    showAppToast('Snapshot attached', 'success');
   });
 
   async function openAndPrompt(payload: {
@@ -1529,8 +1748,9 @@ export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
     imageDataUrl?: string | null;
     autoSend?: boolean;
   }): Promise<void> {
-    if (deps.onRequestOpen) {
-      deps.onRequestOpen();
+    closeHistory();
+    if (host.onRequestOpen) {
+      host.onRequestOpen();
     } else {
       setPanelOpen(true, true);
     }
@@ -1550,6 +1770,15 @@ export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
   }
 
   ui.newsBtn.addEventListener('click', () => {
+    if (journal) {
+      if (busy) return;
+      const symbol=journal.symbol();
+      if (!symbol) { showAppToast('Select a trade with a symbol first.'); return; }
+      ui.promptInput.value='Summarize the last 24 hours of news for '+symbol+' and relate it to my journal. Cite the sources.';
+      void handleSendOrStop(symbol);
+      return;
+    }
+    const deps = chartHost();
     const mkt = deps.getActiveMarket();
     const newsCtx = deps.getNewsContext?.();
     const hours = newsCtx?.hours ?? 24;
@@ -1583,5 +1812,5 @@ export function initAIAssistant(deps: AIAssistantDeps): AIAssistantHandle {
     void ensureHydrated();
   }
 
-  return { setOpen: setPanelOpen, openAndPrompt };
+  return { setOpen: setPanelOpen, openAndPrompt, resetChat };
 }

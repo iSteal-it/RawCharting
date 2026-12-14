@@ -1,6 +1,7 @@
+import { createPager, pageRange } from './journalPager';
 import { api, type SavedNote } from './api';
 import { flashButtonConfirm, showAppToast } from './buttonFeedback';
-import type { ChartNoteDropPayload } from './chartNoteOverlay';
+import { notePreviewOrigin, type ChartNoteDropPayload } from './chartNoteOverlay';
 import { attachDraggablePanel } from './draggablePanel';
 import {
   attachRichNoteEditor,
@@ -97,7 +98,7 @@ function loadLocalMirror(): LocalNotesMirror {
           .map((n) => ({
             id: n.id,
             title: String(n.title || ''),
-            content_html: sanitizeNoteHtml(String(n.content_html || '')),
+            content_html: String(n.content_html || ''),
             todos_total: Number(n.todos_total || 0),
             todos_done: Number(n.todos_done || 0),
             created_at: Number(n.created_at || 0),
@@ -117,11 +118,12 @@ function loadLocalMirror(): LocalNotesMirror {
   }
 }
 
-function saveLocalMirror(mirror: LocalNotesMirror): void {
+function saveLocalMirror(mirror: LocalNotesMirror): boolean {
   try {
     localStorage.setItem(LOCAL_NOTES_STORAGE_KEY, JSON.stringify(mirror));
+    return true;
   } catch {
-    // ignore storage quota errors
+    return false;
   }
 }
 
@@ -167,7 +169,13 @@ export function initNotesPanel(deps: NotesPanelDeps): NotesPanelHandle {
   let deletedIds = new Set<string>(mirror.deletedIds);
   let searchQuery = '';
   let isDirty = false;
+  let editorRevision = 0;
+  let draftId: string | null = null;
   let pendingDeleteId: string | null = null;
+  const deleting = new Set<string>();
+  const pendingLinks = new Set<string>();
+  let nextLinkVersion = 0;
+  const linkedVersions = new Map<string, number>();
   let isPanelOpen = !ui.panel.classList.contains('hidden');
   let isCollapsed = false;
   let dropArmed = false;
@@ -353,14 +361,20 @@ export function initNotesPanel(deps: NotesPanelDeps): NotesPanelHandle {
   }
 
   // ---------------- Mirror & Status Helpers ----------------
-  function persistMirror(): void {
-    saveLocalMirror({
-      activeNoteId,
-      listOpen,
-      notes,
-      dirtyIds: Array.from(dirtyIds),
-      deletedIds: Array.from(deletedIds),
-    });
+  function persistMirror(): boolean {
+    const pending = notes.filter(n => dirtyIds.has(n.id));
+    const state = { activeNoteId, listOpen, dirtyIds: [...dirtyIds], deletedIds: [...deletedIds] };
+    // Cap the clean offline cache. Always retry pending changes alone on quota errors.
+    const clean = notes.filter(n => !dirtyIds.has(n.id));
+    const active = clean.find(n => n.id === activeNoteId);
+    const recent = clean.filter(n => n !== active).slice(0, active ? 39 : 40);
+    if (active) recent.unshift(active);
+    if (saveLocalMirror({...state, notes:pending.concat(recent)})) return true;
+    if (saveLocalMirror({...state, notes:pending})) return true;
+    if (pending.length || deletedIds.size) {
+      showAppToast('Offline storage full. Keep this tab open and reconnect to sync your edits.', 'warn');
+    }
+    return false;
   }
 
   function hasActiveContent(): boolean {
@@ -403,22 +417,93 @@ export function initNotesPanel(deps: NotesPanelDeps): NotesPanelHandle {
     ui.listToggleBtn.textContent = listOpen ? 'List ▾' : 'List ▸';
   }
 
-  function renderNotesList(): void {
-    ui.countBadge.textContent = String(notes.length);
-    const q = searchQuery.trim().toLowerCase();
-    const filtered = q
-      ? notes.filter((n) => {
-          const title = (n.title || '').toLowerCase();
-          const preview = extractNotePreviewText(n.content_html).toLowerCase();
-          return title.includes(q) || preview.includes(q);
-        })
-      : notes;
+  type NoteMeta = Awaited<ReturnType<typeof api.getNoteIndex>>['notes'][number];
+  let catalog = new Map<string, NoteMeta>(notes.map(n => [n.id, n]));
+  const previews = new WeakMap<SavedNote, {html:string; text:string}>();
+  function previewFor(note: SavedNote) {
+    const cached = previews.get(note);
+    if (cached?.html === note.content_html) return cached.text;
+    const text = extractNotePreviewText(note.content_html);
+    previews.set(note, {html:note.content_html, text});
+    return text;
+  }
 
+  let notePage = 0, listVersion = 0, searchTimer = 0, mutations = 0;
+  let listRequest: AbortController | undefined;
+  const pager = createPager('Saved notes', page => {
+    notePage = page;
+    ui.list.scrollTop = 0;
+    renderNotesList();
+  });
+  ui.list.before(pager.node);
+
+  function recordChange(note: SavedNote) {
+    mutations++;
+    const rest = catalog;
+    catalog = new Map();
+    const {content_html, ...meta} = note;
+    catalog.set(note.id, {...meta, preview:previewFor(note)});
+    for (const [id, n] of rest) if (id !== note.id) catalog.set(id, n);
+  }
+
+  function renderNotesList() {
+    const version = ++listVersion;
+    listRequest?.abort();
+    ui.countBadge.textContent = String(catalog.size);
+    if (!isPanelOpen || !listOpen) return;
+    void loadPage(version);
+  }
+
+  async function loadPage(version: number) {
+    const q = searchQuery.trim().toLowerCase();
+    const cached = new Map(notes.map(n => [n.id, n]));
+    let rows = [...catalog.values()];
+    if (q) {
+      let legacy = new Set<string>();
+      if (rows.some(n => n.preview === undefined && !cached.has(n.id))) {
+        listRequest = new AbortController();
+        try {
+          const result = await api.getNoteIndex(q, listRequest.signal);
+          legacy = new Set(result.notes.map(n => n.id));
+        } catch {
+          if (version !== listVersion) return;
+          showAppToast('Offline search covers titles and cached previews.', 'warn');
+        }
+        if (version !== listVersion) return;
+      }
+      rows = rows.filter(n => {
+        const local = cached.get(n.id);
+        return n.title.toLowerCase().includes(q) || (local ? previewFor(local) : n.preview || '').toLowerCase().includes(q)
+          || (!local && legacy.has(n.id));
+      });
+    }
+    const range = pageRange(rows.length, notePage);
+    notePage = range.page;
+    pager.update(notePage, range.pages);
+    const visible = rows.slice(range.start, range.end);
+    const missing = visible.filter(n => !cached.has(n.id)).map(n => n.id);
+    if (missing.length) {
+      ui.list.textContent = 'Loading notes…';
+      try {
+        listRequest = new AbortController();
+        const result = await api.getNoteBodies(missing, listRequest.signal);
+        if (version !== listVersion) return;
+        for (const n of result.notes) {
+          if (missing.includes(n.id) && !deletedIds.has(n.id)) cached.set(n.id, n);
+        }
+        const keep = new Set(visible.map(n => n.id));
+        notes = [...cached.values()].filter(n => keep.has(n.id) || n.id === activeNoteId || dirtyIds.has(n.id) || pendingLinks.has(n.id));
+      } catch {
+        if (version !== listVersion) return;
+        showAppToast('Some notes are unavailable offline.', 'warn');
+      }
+    }
+    const filtered = visible.map(n => cached.get(n.id)).filter((n): n is SavedNote => !!n);
     ui.list.innerHTML = '';
     if (filtered.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'notes-list-empty';
-      empty.textContent = notes.length === 0
+      empty.textContent = visible.length ? 'Notes unavailable. Reopen Notes to retry.' : catalog.size === 0
         ? 'No saved notes yet. Write below and click Save.'
         : 'No notes match your filter.';
       ui.list.appendChild(empty);
@@ -466,7 +551,7 @@ export function initNotesPanel(deps: NotesPanelDeps): NotesPanelHandle {
       topLine.appendChild(metaRight);
       mainBtn.appendChild(topLine);
 
-      const preview = extractNotePreviewText(note.content_html);
+      const preview = previewFor(note);
       if (preview) {
         const subLine = document.createElement('div');
         subLine.className = 'notes-item-preview';
@@ -545,6 +630,8 @@ export function initNotesPanel(deps: NotesPanelDeps): NotesPanelHandle {
   }
 
   function loadNoteIntoEditor(note: SavedNote | null): void {
+    editorRevision++;
+    draftId = null;
     hideDeleteConfirm();
     if (!note) {
       activeNoteId = null;
@@ -593,11 +680,13 @@ export function initNotesPanel(deps: NotesPanelDeps): NotesPanelHandle {
         keepalive,
       );
       dirtyIds.delete(serverNote.id);
-      deletedIds.delete(serverNote.id);
+      if (!deleting.has(serverNote.id)) deletedIds.delete(serverNote.id);
       return serverNote;
     } catch {
-      dirtyIds.add(localId);
-      deletedIds.delete(localId);
+      if (!deleting.has(localId)) {
+        dirtyIds.add(localId);
+        deletedIds.delete(localId);
+      }
       return localSaved;
     }
   }
@@ -622,11 +711,14 @@ export function initNotesPanel(deps: NotesPanelDeps): NotesPanelHandle {
     const cleanHtml = richEditor.getHtml();
     const title = ui.titleInput.value.trim();
     const stats = richEditor.getTodoStats();
-    const prevId = activeNoteId;
+    const revision = editorRevision;
+    const id = activeNoteId ?? (draftId ??= generateLocalNoteId());
 
+    linkedVersions.delete(id);
+    pendingLinks.delete(id);
     const saved = await persistNotePayload(
       {
-        id: prevId || undefined,
+        id,
         title,
         content_html: cleanHtml,
         todos_total: stats.total,
@@ -635,6 +727,7 @@ export function initNotesPanel(deps: NotesPanelDeps): NotesPanelHandle {
       keepalive,
     );
 
+    if (deleting.has(id)) return false;
     const idx = notes.findIndex((n) => n.id === saved.id);
     if (idx >= 0) {
       notes[idx] = saved;
@@ -642,19 +735,24 @@ export function initNotesPanel(deps: NotesPanelDeps): NotesPanelHandle {
       notes.unshift(saved);
     }
     notes.sort((a, b) => Number(b.updated_at || 0) - Number(a.updated_at || 0));
+    recordChange(saved);
+    notePage = 0;
 
-    if (activeNoteId === prevId) {
+    if (activeNoteId === id || draftId === id) {
       activeNoteId = saved.id;
-      isDirty = false;
+      draftId = null;
+      if (revision === editorRevision) isDirty = false;
     }
-    persistMirror();
+    const mirrored = persistMirror();
     renderNotesList();
     syncTodoAndStatusUI();
     deps.onNoteSaved?.(saved);
 
-    if (explicit) {
-      flashButtonConfirm(ui.saveBtn);
-      showAppToast('Note saved', 'success', 1300);
+    if (explicit && revision === editorRevision) {
+      if (!dirtyIds.has(id) || mirrored) {
+        flashButtonConfirm(ui.saveBtn);
+        showAppToast(dirtyIds.has(id) ? 'Saved offline' : 'Note saved', 'success', 1300);
+      }
     }
     return true;
   }
@@ -767,7 +865,10 @@ export function initNotesPanel(deps: NotesPanelDeps): NotesPanelHandle {
     dragGhostEl.classList.toggle('is-armed', mode === 'armed');
     const ox = mode === 'armed' ? 0 : GHOST_OFFSET_X;
     const oy = mode === 'armed' ? 0 : GHOST_OFFSET_Y;
-    dragGhostEl.style.transform = `translate3d(${Math.round(clientX - ox)}px, ${Math.round(clientY - oy)}px, 0)`;
+    const x = clientX - ox;
+    const y = clientY - oy;
+    const preview = overChart ? notePreviewOrigin(x, y) : { x, y };
+    dragGhostEl.style.transform = `translate3d(${Math.round(preview.x)}px, ${Math.round(preview.y)}px, 0)`;
   }
 
   function hideDragGhost(): void {
@@ -863,8 +964,8 @@ export function initNotesPanel(deps: NotesPanelDeps): NotesPanelHandle {
         if (upEv.pointerId !== pointerId) return;
         const shouldCommit = started && payload && isPointOverChart(upEv.clientX, upEv.clientY);
         const dropPayload = payload;
-        const dropX = Math.round(upEv.clientX - GHOST_OFFSET_X);
-        const dropY = Math.round(upEv.clientY - GHOST_OFFSET_Y);
+        const dropX = upEv.clientX - GHOST_OFFSET_X;
+        const dropY = upEv.clientY - GHOST_OFFSET_Y;
         cleanup();
         if (shouldCommit && dropPayload) {
           options.commitDrop(dropPayload, dropX, dropY);
@@ -920,7 +1021,7 @@ export function initNotesPanel(deps: NotesPanelDeps): NotesPanelHandle {
   async function selectNote(noteId: string): Promise<void> {
     if (noteId === activeNoteId) return;
     if (isDirty && hasActiveContent()) {
-      await saveActiveNote({ explicit: false });
+      if (!await saveActiveNote({ explicit: false }) || isDirty) return;
     }
     const target = notes.find((n) => n.id === noteId) || null;
     loadNoteIntoEditor(target);
@@ -929,7 +1030,7 @@ export function initNotesPanel(deps: NotesPanelDeps): NotesPanelHandle {
 
   async function startNewNote(): Promise<void> {
     if (isDirty && hasActiveContent()) {
-      await saveActiveNote({ explicit: false });
+      if (!await saveActiveNote({ explicit: false }) || isDirty) return;
     }
     loadNoteIntoEditor(null);
     persistMirror();
@@ -944,7 +1045,7 @@ export function initNotesPanel(deps: NotesPanelDeps): NotesPanelHandle {
         loadNoteIntoEditor(null);
         return;
       }
-      pendingDeleteId = '__draft__';
+      pendingDeleteId = draftId ?? '__draft__';
       ui.deleteConfirmText.textContent = 'Discard this unsaved note?';
       ui.deleteConfirm.classList.remove('hidden');
       return;
@@ -969,13 +1070,26 @@ export function initNotesPanel(deps: NotesPanelDeps): NotesPanelHandle {
   async function executeDeleteNote(targetId: string): Promise<void> {
     hideDeleteConfirm();
     if (targetId === '__draft__') {
+      const pending = draftId;
       loadNoteIntoEditor(null);
-      showAppToast('Draft discarded', 'neutral', 1300);
-      return;
+      if (!pending) {
+        showAppToast('Draft discarded', 'neutral', 1300);
+        return;
+      }
+      targetId = pending;
     }
 
+    mutations++;
+    linkedVersions.delete(targetId);
+    pendingLinks.delete(targetId);
+    catalog.delete(targetId);
+    deleting.add(targetId);
     notes = notes.filter((n) => n.id !== targetId);
     dirtyIds.delete(targetId);
+    deletedIds.add(targetId);
+    if (activeNoteId === targetId || draftId === targetId) loadNoteIntoEditor(notes[0] ?? null);
+    else renderNotesList();
+    persistMirror();
 
     try {
       await api.deleteNote(targetId);
@@ -988,18 +1102,15 @@ export function initNotesPanel(deps: NotesPanelDeps): NotesPanelHandle {
       }
     }
 
-    if (activeNoteId === targetId) {
-      const next = notes[0] || null;
-      loadNoteIntoEditor(next);
-    } else {
-      renderNotesList();
-    }
+    deleting.delete(targetId);
+    dirtyIds.delete(targetId);
     persistMirror();
     showAppToast('Note deleted', 'neutral', 1300);
   }
 
   function markDirty(): void {
     if (hydrating) return;
+    editorRevision++;
     isDirty = true;
     hideDeleteConfirm();
     syncTodoAndStatusUI();
@@ -1030,6 +1141,7 @@ export function initNotesPanel(deps: NotesPanelDeps): NotesPanelHandle {
   ui.listToggleBtn.addEventListener('click', () => {
     listOpen = !listOpen;
     syncListDrawerUI();
+    renderNotesList();
     persistMirror();
   });
 
@@ -1043,7 +1155,11 @@ export function initNotesPanel(deps: NotesPanelDeps): NotesPanelHandle {
 
   ui.searchInput.addEventListener('input', () => {
     searchQuery = ui.searchInput.value;
-    renderNotesList();
+    notePage = 0;
+    ++listVersion;
+    listRequest?.abort();
+    clearTimeout(searchTimer);
+    searchTimer = window.setTimeout(renderNotesList, 140);
   });
 
   ui.titleInput.addEventListener('input', () => {
@@ -1051,11 +1167,6 @@ export function initNotesPanel(deps: NotesPanelDeps): NotesPanelHandle {
   });
 
   ui.titleInput.addEventListener('keydown', (ev) => {
-    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 's') {
-      ev.preventDefault();
-      void saveActiveNote({ explicit: true });
-      return;
-    }
     if (ev.key === 'Enter') {
       ev.preventDefault();
       ui.editor.focus();
@@ -1133,7 +1244,9 @@ export function initNotesPanel(deps: NotesPanelDeps): NotesPanelHandle {
   });
 
   // ---------------- Backend Hydration & Sync ----------------
+  let syncToken = 0;
   async function syncFromServer(): Promise<void> {
+    const token = ++syncToken;
     try {
       // Push any offline/pre-restart local changes first if backend is now reachable
       for (const delId of Array.from(deletedIds)) {
@@ -1147,6 +1260,7 @@ export function initNotesPanel(deps: NotesPanelDeps): NotesPanelHandle {
         }
       }
       for (const dirtyId of Array.from(dirtyIds)) {
+        if (pendingLinks.has(dirtyId)) continue;
         const localNote = notes.find((n) => n.id === dirtyId);
         if (!localNote) {
           dirtyIds.delete(dirtyId);
@@ -1168,36 +1282,35 @@ export function initNotesPanel(deps: NotesPanelDeps): NotesPanelHandle {
         }
       }
 
-      const res = await api.getNotes();
-      const serverNotes = (res.notes || []).map((n) => ({
-        ...n,
-        content_html: sanitizeNoteHtml(n.content_html || ''),
-      }));
-      serverNotes.sort((a, b) => Number(b.updated_at || 0) - Number(a.updated_at || 0));
-
-      // Preserve any still-unsynced local notes
-      const mergedMap = new Map<string, SavedNote>();
-      for (const sn of serverNotes) {
-        if (!deletedIds.has(sn.id)) mergedMap.set(sn.id, sn);
+      const revision = editorRevision;
+      const stamp = mutations;
+      const res = await api.getNoteIndex();
+      if (stamp !== mutations || token !== syncToken) return;
+      const index = new Map<string, NoteMeta>();
+      const cached = new Map(notes.map(n => [n.id, n]));
+      for (const n of notes) if (dirtyIds.has(n.id) || pendingLinks.has(n.id)) index.set(n.id, n);
+      for (const item of res.notes) {
+        if (deletedIds.has(item.id) || deleting.has(item.id) || dirtyIds.has(item.id) || pendingLinks.has(item.id)) continue;
+        const {content_html, ...meta} = item;
+        index.set(item.id, meta);
+        if (content_html !== undefined) cached.set(item.id, {...meta, content_html});
+        else if (cached.get(item.id)?.updated_at !== item.updated_at) cached.delete(item.id);
       }
-      for (const did of dirtyIds) {
-        const local = notes.find((n) => n.id === did);
-        if (local) mergedMap.set(local.id, local);
+      const wanted = activeNoteId && index.has(activeNoteId) ? activeNoteId : index.keys().next().value;
+      if (wanted && !cached.has(wanted) && isPanelOpen && !isDirty && revision === editorRevision) {
+        const result = await api.getNoteBodies([wanted]);
+        if (stamp !== mutations || token !== syncToken) return;
+        const current = result.notes.find(n => n.id === wanted);
+        if (current) cached.set(current.id, current);
       }
-
-      notes = Array.from(mergedMap.values()).sort(
-        (a, b) => Number(b.updated_at || 0) - Number(a.updated_at || 0),
-      );
-      persistMirror();
-
-      if (!isDirty) {
-        const current = activeNoteId ? notes.find((n) => n.id === activeNoteId) : notes[0] || null;
+      catalog = index;
+      notes = [...cached.values()].filter(n => index.has(n.id));
+      if (isPanelOpen && !isDirty && revision === editorRevision && (!wanted || cached.has(wanted))) {
         hydrating = true;
-        loadNoteIntoEditor(current || null);
+        loadNoteIntoEditor(wanted ? cached.get(wanted)! : null);
         hydrating = false;
-      } else {
-        renderNotesList();
-      }
+      } else renderNotesList();
+      persistMirror();
     } catch {
       // Backend unavailable or older instance without /api/storage/notes — local mirror stays active
     }
@@ -1211,12 +1324,14 @@ export function initNotesPanel(deps: NotesPanelDeps): NotesPanelHandle {
   hydrating = true;
   loadNoteIntoEditor(initialNote);
   hydrating = false;
-  void syncFromServer();
+  if (isPanelOpen || dirtyIds.size || deletedIds.size) void syncFromServer();
 
   function setOpenState(open: boolean): void {
     isPanelOpen = open;
     ui.panel.classList.toggle('hidden', !open);
     if (!open) {
+      ++listVersion;
+      listRequest?.abort();
       richEditor.closeColorPopover();
       if (dropArmed) {
         setDropArmedUI(false);
@@ -1228,6 +1343,7 @@ export function initNotesPanel(deps: NotesPanelDeps): NotesPanelHandle {
     } else {
       syncTodoAndStatusUI();
       draggable.syncPosition();
+      renderNotesList();
       void syncFromServer();
     }
   }
@@ -1240,9 +1356,21 @@ export function initNotesPanel(deps: NotesPanelDeps): NotesPanelHandle {
       if (!n) return null;
       return { title: n.title, contentHtml: sanitizeNoteHtml(n.content_html) };
     },
-    syncNoteFromChartCard: (noteId: string, title: string, contentHtml: string) => {
-      const target = notes.find((n) => n.id === noteId);
-      if (!target) return;
+    syncNoteFromChartCard: async (noteId: string, title: string, contentHtml: string) => {
+      const version = ++nextLinkVersion;
+      linkedVersions.set(noteId, version);
+      let target = notes.find(n => n.id === noteId);
+      if (!target) {
+        const response = await api.getNoteBodies([noteId]).catch(() => null);
+        if (linkedVersions.get(noteId) !== version || deletedIds.has(noteId) || deleting.has(noteId)) return;
+        target = notes.find(n => n.id === noteId) ?? response?.notes.find(n => n.id === noteId);
+        if (!target) {
+          linkedVersions.delete(noteId);
+          showAppToast('Could not access the linked note. Changes remain on the chart.', 'warn');
+          return;
+        }
+        if (!notes.includes(target)) notes.unshift(target);
+      }
       const cleanHtml = sanitizeNoteHtml(contentHtml || '');
       const parser = new DOMParser();
       const doc = parser.parseFromString(cleanHtml, 'text/html');
@@ -1252,6 +1380,9 @@ export function initNotesPanel(deps: NotesPanelDeps): NotesPanelHandle {
       target.todos_total = stats.total;
       target.todos_done = stats.done;
       target.updated_at = Date.now();
+      pendingLinks.add(noteId);
+      dirtyIds.add(noteId);
+      recordChange(target);
 
       const editingInToolbox =
         activeNoteId === target.id &&
@@ -1277,8 +1408,12 @@ export function initNotesPanel(deps: NotesPanelDeps): NotesPanelHandle {
         todos_total: stats.total,
         todos_done: stats.done,
       }).then((saved) => {
+        if (linkedVersions.get(noteId) !== version) return;
+        linkedVersions.delete(noteId);
+        pendingLinks.delete(noteId);
         const idx = notes.findIndex((n) => n.id === saved.id);
         if (idx >= 0) notes[idx] = saved;
+        recordChange(saved);
         persistMirror();
         renderNotesList();
       });

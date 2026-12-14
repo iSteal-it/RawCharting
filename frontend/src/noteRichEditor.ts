@@ -1508,6 +1508,7 @@ export function attachRichNoteEditor(opts: RichNoteEditorOptions): RichNoteEdito
     }
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 's') {
       ev.preventDefault();
+      ev.stopPropagation();
       opts.onSaveShortcut?.();
       return;
     }

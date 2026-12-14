@@ -1,3 +1,10 @@
+import { createJournalReport } from './journalReport';
+import { initReviewTools } from './journalTools';
+import { readReview, reviewCards } from './journalReview';
+import { buildInsightCards } from './journalInsightCards';
+import { initDashboard } from './journalDashboard';
+import { initPipUi } from './journalPipUi';
+import { initJournalTerminal } from './journalTerminal';
 import { createBreakdownView } from './journalBreakdowns';
 import {
   type JournalAccountConfig,
@@ -9,6 +16,7 @@ import { attachDraggablePanel } from './draggablePanel';
 import {
   formatStartEntryTriggerLabel,
   renderDayStartEntriesList,
+  type SelectedDayOption,
 } from './journalDayPicker';
 import {
   getZonedDateParts,
@@ -29,8 +37,6 @@ import {
   JOURNAL_OUTCOME_META,
   JOURNAL_POS_STORAGE_KEY,
   JOURNAL_SIZE_STORAGE_KEY,
-  computeAccountStartingBalance,
-  computeJournalAnalytics,
   countSnapshotsInHtml,
   deriveMt5AccountKey,
   endOfLocalDayMs,
@@ -38,6 +44,7 @@ import {
   entryEffectivePips,
   exportJournalAsCsv,
   filterBalanceOpsForAccountAndRange,
+  mt4Currency,
   filterEntriesForAccountAndRange,
   formatAccountLabel,
   formatEntryDisplayTitle,
@@ -55,7 +62,6 @@ import {
 } from './journalStore';
 import {
   initJournalBookControls,
-  prefetchJournalBrokerSpecs,
 } from './journalFieldsHelper';
 
 export interface JournalPanelDeps {
@@ -63,7 +69,6 @@ export interface JournalPanelDeps {
   getBounds: () => HTMLElement | null;
   getMinLeft?: () => number;
   getActiveMarket?: () => { symbol: string; timeframe: string };
-  getStatus: () => Mt5Status | null;
   onRequestClose?: () => void;
   onBringToFront?: () => void;
   onCaptureChartSnapshot?: () => unknown;
@@ -72,7 +77,6 @@ export interface JournalPanelDeps {
 export interface JournalPanelHandle {
   setOpen: (open: boolean) => void;
   isOpen: () => boolean;
-  onAccountChanged: () => void;
   syncBounds: () => void;
   flushUnsaved: (keepalive?: boolean) => void;
   closePopovers: () => void;
@@ -95,6 +99,7 @@ function byId<T extends HTMLElement>(id: string): T {
 
 export function initJournalPanel(deps: JournalPanelDeps): JournalPanelHandle {
   const { store } = deps;
+  const pipUi = initPipUi(store, renderDashboard);
 
   const ui = {
     panel: byId<HTMLElement>('journal-panel'),
@@ -166,6 +171,8 @@ export function initJournalPanel(deps: JournalPanelDeps): JournalPanelHandle {
     hourlyChart: byId<HTMLDivElement>('journal-panel-hourly'),
     breakdownsWrap: byId<HTMLDivElement>('journal-panel-breakdowns'),
   };
+  const tools = initReviewTools(store, getScopedEntries, getDisplayTimeZone, () => getEffectiveAccountState().currency, renderDashboard);
+  const dashboard = initDashboard(document.getElementById('journal-panel-dashboard')!, true, tools);
   const renderBreakdowns = createBreakdownView(ui.breakdownsWrap, true);
 
   let isPanelOpen = !ui.panel.classList.contains('hidden');
@@ -180,6 +187,9 @@ export function initJournalPanel(deps: JournalPanelDeps): JournalPanelHandle {
   let calYear = initNowParts.year;
   let calMonth = initNowParts.month - 1;
   let selectedDateKey: string | null = null;
+
+  let pinnedStatus: Mt5Status | null = null;
+  const terminal = initJournalTerminal(store);
 
   // Account & sync state
   const skippedSetupAccounts = new Set<string>();
@@ -201,7 +211,7 @@ export function initJournalPanel(deps: JournalPanelDeps): JournalPanelHandle {
   let setupDayLoading = false;
   let setupDayError: string | null = null;
   let setupDayToken = 0;
-  let setupSelectedEntry: DayStartEntryOption | null = null;
+  let setupSelectedEntry: SelectedDayOption | null = null;
   let lastSetupRenderSig = '';
 
   ui.setupStartInput.value = toLocalDateInputValue(
@@ -266,6 +276,7 @@ export function initJournalPanel(deps: JournalPanelDeps): JournalPanelHandle {
 
   function setToolboxCollapsed(collapsed: boolean): void {
     isCollapsed = collapsed;
+    if (!collapsed) renderDashboard();
     ui.panel.classList.toggle('is-collapsed', collapsed);
     ui.collapseBtn.textContent = collapsed ? '+' : '−';
     ui.collapseBtn.setAttribute('aria-expanded', String(!collapsed));
@@ -403,15 +414,16 @@ export function initJournalPanel(deps: JournalPanelDeps): JournalPanelHandle {
     currency: string;
     balance: number | null;
   } {
-    const st = deps.getStatus();
+    const st = pinnedStatus;
     const liveKey = deriveMt5AccountKey(st);
     const settings = store.getSettings();
-    const effectiveKey = liveKey || settings.last_account_key || '';
+    const effectiveKey = settings.mt5_binding?.account_key || settings.last_account_key || '';
     const cfg = effectiveKey ? store.getAccountConfig(effectiveKey) : null;
-    const connected = Boolean(st?.connected && liveKey);
+    const connected = Boolean(st?.connected && liveKey && liveKey === effectiveKey);
     const currency =
       (connected ? st?.account_currency : cfg?.account_currency) ||
       cfg?.account_currency ||
+      (!effectiveKey && mt4Currency(store.getEntries())) ||
       'USD';
     const balance =
       (connected ? st?.account_balance : cfg?.account_balance) ??
@@ -429,7 +441,7 @@ export function initJournalPanel(deps: JournalPanelDeps): JournalPanelHandle {
 
   function getScopedEntries(): JournalEntry[] {
     const { accountKey, config } = getEffectiveAccountState();
-    return filterEntriesForAccountAndRange(store.getEntries(), accountKey, config, 'active');
+    return filterEntriesForAccountAndRange(store.getEntries(), accountKey, config);
   }
 
   function getDisplayTimeZone(): string {
@@ -471,6 +483,12 @@ export function initJournalPanel(deps: JournalPanelDeps): JournalPanelHandle {
   }
 
   function syncAccountAndRangeUI(): void {
+    if (terminal.sync()) {
+      pinnedStatus = null;
+      selectedDateKey = null;
+      setBarDayPickerOpen(false);
+      if (isPanelOpen && store.getSettings().mt5_binding) void triggerAutoSync();
+    }
     const { accountKey, config, connected, status } = getEffectiveAccountState();
     const settings = store.getSettings();
     const tz = getDisplayTimeZone();
@@ -492,7 +510,7 @@ export function initJournalPanel(deps: JournalPanelDeps): JournalPanelHandle {
       ui.accountBadge.textContent = `${formatAccountLabel(config)} (Offline)`;
       ui.accountBadge.classList.remove('connected');
     } else {
-      ui.accountBadge.textContent = 'MT5 Disconnected';
+      ui.accountBadge.textContent = store.getSettings().mt5_binding ? 'Locked MT5 account offline' : 'Choose an MT5 terminal';
       ui.accountBadge.classList.remove('connected');
     }
 
@@ -573,7 +591,7 @@ export function initJournalPanel(deps: JournalPanelDeps): JournalPanelHandle {
     const tz = getDisplayTimeZone();
     const dateStr = barPickerDateStr || ui.startDateInput.value;
     const selectedId = config?.start_entry_id ?? null;
-    const sig = `${tz}|${dateStr}|${selectedId ?? ''}|${dayPickerLoading}|${dayPickerError ?? ''}|${dayPickerOptions.map((o) => `${o.key}:${o.pnl ?? ''}`).join(',')}`;
+    const sig = `${tz}|${dateStr}|${selectedId ?? ''}|${dayPickerLoading}|${dayPickerError ?? ''}`;
     if (!force && sig === lastBarRenderSig) return;
     lastBarRenderSig = sig;
 
@@ -634,6 +652,7 @@ export function initJournalPanel(deps: JournalPanelDeps): JournalPanelHandle {
       timeZone: getDisplayTimeZone(),
     });
     if (myToken !== dayPickerToken) return;
+    lastBarRenderSig = '';
     dayPickerOptions = res.options;
     dayPickerError = res.error;
     dayPickerLoading = false;
@@ -682,7 +701,7 @@ export function initJournalPanel(deps: JournalPanelDeps): JournalPanelHandle {
 
   function renderSetupDayPicker(force = false): void {
     const dateStr = ui.setupStartInput.value;
-    const sig = `${dateStr}|${setupSelectedEntry?.key ?? ''}|${setupDayLoading}|${setupDayError ?? ''}|${setupDayOptions.map((o) => `${o.key}:${o.pnl ?? ''}`).join(',')}`;
+    const sig = `${dateStr}|${setupSelectedEntry?.key ?? ''}|${setupDayLoading}|${setupDayError ?? ''}`;
     if (!force && sig === lastSetupRenderSig) return;
     lastSetupRenderSig = sig;
 
@@ -719,6 +738,7 @@ export function initJournalPanel(deps: JournalPanelDeps): JournalPanelHandle {
       timeZone: getDisplayTimeZone(),
     });
     if (myToken !== setupDayToken) return;
+    lastSetupRenderSig = '';
     setupDayOptions = res.options;
     setupDayError = res.error;
     setupDayLoading = false;
@@ -726,35 +746,10 @@ export function initJournalPanel(deps: JournalPanelDeps): JournalPanelHandle {
   }
 
   // ---------------- Analytics, Calendar & Latest 10 Trades Rendering ----------------
-  function computeCurrentAnalytics() {
-    const scoped = getScopedEntries();
-    const settings = store.getSettings();
-    const { accountKey, config, currency, balance } = getEffectiveAccountState();
-    const scopedOps = filterBalanceOpsForAccountAndRange(
-      store.getBalanceOps(accountKey || undefined),
-      config,
-    );
-    const startingBalance = computeAccountStartingBalance({
-      currentBalance: balance,
-      allEntries: store.getEntries(),
-      allBalanceOps: store.getBalanceOps(accountKey || undefined),
-      accountKey,
-      accountConfig: config,
-      scope: 'active',
-    });
-    const analytics = computeJournalAnalytics(scoped, {
-      currentBalance: balance,
-      startingBalance,
-      balanceOps: scopedOps,
-      hiddenFields: settings.hidden_builtin_fields,
-      customFieldDefs: settings.custom_field_defs,
-      timeZone: getDisplayTimeZone(),
-    });
-    return { scoped, analytics, currency };
-  }
+  const computeCurrentAnalytics = createJournalReport(store,tools,getEffectiveAccountState,getDisplayTimeZone,pipUi.group);
 
   function renderPanelCalendarSection(
-    analytics: ReturnType<typeof computeJournalAnalytics>,
+    analytics: ReturnType<typeof computeCurrentAnalytics>['analytics'],
     currency: string,
   ): void {
     renderTradingCalendar({
@@ -919,7 +914,15 @@ export function initJournalPanel(deps: JournalPanelDeps): JournalPanelHandle {
     }
   }
 
+  let dashboardFrame = 0;
   function renderDashboard(): void {
+    if (!isPanelOpen || isCollapsed || dashboardFrame) return;
+    dashboardFrame = requestAnimationFrame(() => {
+      dashboardFrame = 0;
+      if (isPanelOpen && !isCollapsed) drawDashboard();
+    });
+  }
+  function drawDashboard(): void {
     const { scoped, analytics, currency } = computeCurrentAnalytics();
     const af = analytics.activeFields;
     const showPips = af.pips !== false;
@@ -928,17 +931,20 @@ export function initJournalPanel(deps: JournalPanelDeps): JournalPanelHandle {
 
     const kpiCards: HTMLElement[] = [
       buildAnalyticsStatCard(
+        'net',
         'Trading Net P&L',
         analytics.closedCount > 0 ? formatJournalPnl(analytics.netPnl, false, currency) : '—',
         `${analytics.returnPct !== null ? `TWR ${analytics.returnPct > 0 ? '+' : ''}${analytics.returnPct.toFixed(2)}% · ` : ''}${analytics.closedCount} closed${analytics.openCount > 0 ? ` · ${analytics.openCount} open` : ''}`,
         analytics.netPnl > 0 ? 'pos' : analytics.netPnl < 0 ? 'neg' : '',
       ),
       buildAnalyticsStatCard(
+        'win',
         'Win Rate',
         analytics.winRatePct !== null ? `${analytics.winRatePct.toFixed(1)}%` : '—',
         `${analytics.winCount}W / ${analytics.lossCount}L / ${analytics.breakevenCount}BE`,
       ),
       buildAnalyticsStatCard(
+        'factor',
         'Profit Factor',
         analytics.profitFactor === null
           ? '—'
@@ -948,6 +954,7 @@ export function initJournalPanel(deps: JournalPanelDeps): JournalPanelHandle {
         `Payoff ${analytics.payoffRatio !== null ? `${analytics.payoffRatio.toFixed(2)}x` : '—'} · Gross +${formatJournalPnl(analytics.grossProfit, true, currency).replace('+', '')}`,
       ),
       buildAnalyticsStatCard(
+        'expectancy',
         showRR ? 'Expectancy ($ & R)' : 'Expectancy ($)',
         analytics.expectancyUsd !== null ? formatJournalPnl(analytics.expectancyUsd, false, currency) : '—',
         showRR
@@ -960,9 +967,10 @@ export function initJournalPanel(deps: JournalPanelDeps): JournalPanelHandle {
     if (showPips) {
       kpiCards.push(
         buildAnalyticsStatCard(
-          'Forex Pips',
+          'pips',
+          (analytics.selectedPipGroup || 'Journal') + ' Pips',
           analytics.totalPips !== null
-            ? `${analytics.totalPips > 0 ? '+' : ''}${analytics.totalPips.toFixed(1)}p`
+            ? `${analytics.totalPips > 0 ? '+' : ''}${analytics.totalPips.toFixed(2)}p`
             : '—',
           `Avg ${analytics.avgPips !== null ? `${analytics.avgPips > 0 ? '+' : ''}${analytics.avgPips}p` : '—'} · W ${analytics.avgWinPips ?? '—'}p / L ${analytics.avgLossPips ?? '—'}p`,
           (analytics.totalPips ?? 0) > 0 ? 'pos' : (analytics.totalPips ?? 0) < 0 ? 'neg' : '',
@@ -972,17 +980,20 @@ export function initJournalPanel(deps: JournalPanelDeps): JournalPanelHandle {
 
     kpiCards.push(
       buildAnalyticsStatCard(
+        'drawdown',
         'Max Drawdown',
         analytics.maxDrawdown > 0 ? formatJournalPnl(-analytics.maxDrawdown, false, currency) : '$0.00',
         `${analytics.maxDrawdownPct !== null ? `TWR DD -${analytics.maxDrawdownPct.toFixed(2)}% · ` : ''}Recov: ${analytics.recoveryFactor === null ? '—' : analytics.recoveryFactor === Infinity ? '∞' : analytics.recoveryFactor.toFixed(2)}`,
         analytics.maxDrawdown > 0 ? 'neg' : '',
       ),
       buildAnalyticsStatCard(
+        'hold',
         'Hold & Streaks',
         formatHoldDuration(analytics.avgHoldMs),
         `${analytics.greenDayPct !== null ? `${analytics.greenDayPct.toFixed(0)}% green · ` : ''}${analytics.maxWinStreak}W / ${analytics.maxLossStreak}L streak${analytics.currentStreak.count > 0 ? ` · Now ${analytics.currentStreak.count}${analytics.currentStreak.type === 'win' ? 'W' : 'L'}` : ''}`,
       ),
       buildAnalyticsStatCard(
+        'balance',
         'Balance & Cashflow',
         analytics.endingBalance !== null
           ? formatJournalPnl(analytics.endingBalance, false, currency).replace(/^\+/, '')
@@ -993,11 +1004,14 @@ export function initJournalPanel(deps: JournalPanelDeps): JournalPanelHandle {
     );
 
     ui.statsGrid.innerHTML = '';
-    ui.statsGrid.append(...kpiCards);
+    ui.statsGrid.append(...kpiCards, ...buildInsightCards(analytics, currency),
+      ...reviewCards(scoped, analytics, currency, readReview(store.getActiveJournalId()).goals));
 
     renderPerformanceScoreCard({ container: ui.scoreCard, analytics });
 
     renderEquityCurveChart({
+      store,
+      tradeFilterActive: tools.active(),
       chartEl: ui.equityChart,
       titleEl: ui.equityTitle,
       subEl: ui.equitySub,
@@ -1023,13 +1037,23 @@ export function initJournalPanel(deps: JournalPanelDeps): JournalPanelHandle {
     renderLongShortSummary({ container: ui.longshortCard, analytics, currency });
     renderHourlyBreakdown({ container: ui.hourlyChart, analytics, currency });
 
+    pipUi.render(analytics);
     renderBreakdowns(analytics, currency, store.getActiveJournalId());
+    dashboard.render(store.getActiveJournalId());
   }
 
   async function triggerAutoSync(force = false): Promise<void> {
-    const st = deps.getStatus();
-    if (!st?.connected) return;
-    prefetchJournalBrokerSpecs(store.getEntries().map((e) => e.symbol));
+    const jid = store.getActiveJournalId();
+    const previous = pinnedStatus;
+    const st = await terminal.poll().catch(() => null);
+    if (jid !== store.getActiveJournalId() || previous !== pinnedStatus) return;
+    pinnedStatus = st;
+    syncAccountAndRangeUI();
+    renderDashboard();
+    if (!st?.connected) {
+      if (force) showAppToast('Open the locked MT5 terminal and sign in to its original account.', 'warn');
+      return;
+    }
     const isInitial = !didInitialSyncOnLoad;
     if (!force && !isInitial && Date.now() - lastAutoSyncTriggerAt < 5_000) return;
     didInitialSyncOnLoad = true;
@@ -1071,7 +1095,7 @@ export function initJournalPanel(deps: JournalPanelDeps): JournalPanelHandle {
     const { accountKey, config } = getEffectiveAccountState();
     const scoped = getScopedEntries();
     const scopedOps = filterBalanceOpsForAccountAndRange(
-      store.getBalanceOps(accountKey || undefined),
+      store.getBalanceOps(accountKey),
       config,
     );
     const settings = store.getSettings();
@@ -1246,10 +1270,12 @@ export function initJournalPanel(deps: JournalPanelDeps): JournalPanelHandle {
     const btn = (ev.target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-curve-mode]');
     if (!btn) return;
     const next = btn.dataset.curveMode as CurveMode;
-    if (next === 'pnl' || next === 'balance' || next === 'twr') {
+    if (next === 'pnl' || next === 'balance' || next === 'twr' || next === 'floating') {
       curveMode = next;
       const { analytics, currency } = computeCurrentAnalytics();
       renderEquityCurveChart({
+        store,
+        tradeFilterActive: tools.active(),
         chartEl: ui.equityChart,
         titleEl: ui.equityTitle,
         subEl: ui.equitySub,
@@ -1331,6 +1357,7 @@ export function initJournalPanel(deps: JournalPanelDeps): JournalPanelHandle {
 
   // ---------------- Store Subscription & Initial Hydration ----------------
   const unsubStore = store.subscribe(() => {
+    if (!isPanelOpen) return;
     bookControls.sync();
     syncAccountAndRangeUI();
     renderDashboard();
@@ -1338,27 +1365,10 @@ export function initJournalPanel(deps: JournalPanelDeps): JournalPanelHandle {
 
   const autoSyncTimer = window.setInterval(() => {
     if (!isPanelOpen || document.visibilityState === 'hidden') return;
-    const { connected, config } = getEffectiveAccountState();
-    if (connected && typeof config?.start_date_ms === 'number') {
+    if (store.getSettings().mt5_binding) {
       void triggerAutoSync(false);
     }
   }, 15_000);
-
-  prefetchJournalBrokerSpecs(store.getEntries().map((e) => e.symbol));
-  syncAccountAndRangeUI();
-  renderDashboard();
-  void store
-    .loadJournalsFromServer()
-    .then(() => {
-      bookControls.sync();
-      return store.loadSettingsFromServer();
-    })
-    .then(() => {
-      syncAccountAndRangeUI();
-      renderDashboard();
-      if (isPanelOpen) void triggerAutoSync(false);
-    });
-  void store.syncFromServer();
 
   function setOpenState(open: boolean): void {
     isPanelOpen = open;
@@ -1368,6 +1378,7 @@ export function initJournalPanel(deps: JournalPanelDeps): JournalPanelHandle {
       bookControls.closeInline();
     } else {
       deps.onBringToFront?.();
+      void terminal.refresh();
       syncAccountAndRangeUI();
       renderDashboard();
       draggable.syncPosition();
@@ -1389,14 +1400,6 @@ export function initJournalPanel(deps: JournalPanelDeps): JournalPanelHandle {
   return {
     setOpen: setOpenState,
     isOpen: () => isPanelOpen,
-    onAccountChanged: () => {
-      selectedDateKey = null;
-      syncAccountAndRangeUI();
-      renderDashboard();
-      if (isPanelOpen) {
-        void triggerAutoSync(false);
-      }
-    },
     syncBounds: () => {
       if (!isPanelOpen) return;
       if (ui.panel.style.width && ui.panel.style.height) {
@@ -1416,6 +1419,8 @@ export function initJournalPanel(deps: JournalPanelDeps): JournalPanelHandle {
       bookControls.closeInline();
     },
     destroy: () => {
+      if (dashboardFrame) cancelAnimationFrame(dashboardFrame);
+      dashboard.destroy();
       document.removeEventListener('pointerdown', onDocPointerDown);
       window.clearInterval(autoSyncTimer);
       unsubStore();

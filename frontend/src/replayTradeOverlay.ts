@@ -16,19 +16,24 @@ import {
 
 export const REPLAY_TRADES_LAYER_ID = 'rawcharting-replay-trades';
 export const LIVE_TRADES_LAYER_ID = 'rawcharting-live-trades';
+export const BROKER_TRADES_LAYER_ID = 'rawcharting-broker-trades';
+export type ChartPosition = Pick<ReplayPosition,'id'|'symbol'|'cleanSymbol'|'side'|'digits'|'lots'|
+  'openPrice'|'currentPrice'|'openTime'|'sl'|'tp'> & ({netPnlUsd:number}|{profit:number});
 
 export interface ReplayTradeOverlayDeps {
   layerId?: string;
   isVisible: () => boolean;
   isPickingReplayCandle: () => boolean;
   getActiveSymbol: () => string;
-  getOpenPositions: () => readonly ReplayPosition[];
+  getOpenPositions: () => readonly ChartPosition[];
   getClosedTrades: () => readonly ReplayClosedTrade[];
   getCurrentQuotes: (
     symbol: string,
     digitsHint?: number | null,
   ) => { bid: number; ask: number } | null;
   getSpreadPoints: () => number;
+  formatProfit?: (amount:number)=>string;
+  formatImpact?: (position:ChartPosition, price:number)=>string;
   lookupRate: QuoteRateLookup;
   onUpdateStops: (
     id: number,
@@ -47,7 +52,7 @@ export interface ReplayTradeOverlayHandle {
 type LineKind = 'entry' | 'sl' | 'tp';
 
 interface HitTarget {
-  position: ReplayPosition;
+  position: ChartPosition;
   kind: LineKind;
   y: number;
 }
@@ -156,7 +161,7 @@ export function attachReplayTradeOverlay(deps: ReplayTradeOverlayDeps): ReplayTr
 
   const pillMap = new Map<string, HTMLDivElement>();
 
-  function activePositions(): ReplayPosition[] {
+  function activePositions(): ChartPosition[] {
     if (!deps.isVisible()) return [];
     const sym = normalizeBrokerSymbol(deps.getActiveSymbol());
     return deps.getOpenPositions().filter((p) => p.cleanSymbol === sym);
@@ -240,7 +245,7 @@ export function attachReplayTradeOverlay(deps: ReplayTradeOverlayDeps): ReplayTr
     return best;
   }
 
-  function defaultStopDistancePrice(pos: ReplayPosition): number {
+  function defaultStopDistancePrice(pos: ChartPosition): number {
     if (!lastArgs) {
       const spec = resolveInstrumentSpec(pos.symbol, pos.digits);
       return spec.pipSize * 20;
@@ -253,7 +258,7 @@ export function attachReplayTradeOverlay(deps: ReplayTradeOverlayDeps): ReplayTr
     return spec.pipSize * 20;
   }
 
-  function spawnQuickStop(pos: ReplayPosition, kind: 'sl' | 'tp') {
+  function spawnQuickStop(pos: ChartPosition, kind: 'sl' | 'tp') {
     const quotes = deps.getCurrentQuotes(pos.symbol, pos.digits);
     const refPrice = pos.side === 'BUY' ? quotes?.bid : quotes?.ask;
     const base = typeof refPrice === 'number' && refPrice > 0 ? refPrice : pos.currentPrice;
@@ -445,7 +450,7 @@ export function attachReplayTradeOverlay(deps: ReplayTradeOverlayDeps): ReplayTr
     renderCanvasOnly();
   };
 
-  function getOrCreatePill(key: string, kind: LineKind, pos: ReplayPosition): HTMLDivElement {
+  function getOrCreatePill(key: string, kind: LineKind, pos: ChartPosition): HTMLDivElement {
     let pill = pillMap.get(key);
     if (pill) return pill;
 
@@ -729,6 +734,15 @@ export function attachReplayTradeOverlay(deps: ReplayTradeOverlayDeps): ReplayTr
     ctx.restore();
   }
 
+  function impactLabel(pos:ChartPosition, price:number, currentBid:number) {
+    if (deps.formatImpact) return deps.formatImpact(pos,price);
+    const impact=evaluateTargetImpact({
+      side:pos.side,lots:pos.lots,entryPrice:pos.openPrice,targetPrice:price,
+      spec:resolveInstrumentSpec(pos.symbol,pos.digits),currentBid,lookupRate:deps.lookupRate,
+    });
+    return `${formatUsdSigned(impact.usd)} (${impact.pips >= 0 ? '+' : ''}${impact.pips}p)`;
+  }
+
   function renderDomPills() {
     if (!lastArgs || !plotEl || !deps.isVisible()) {
       clearDomPills();
@@ -768,7 +782,6 @@ export function attachReplayTradeOverlay(deps: ReplayTradeOverlayDeps): ReplayTr
 
     for (const pos of positions) {
       const activeDragForPos = drag && drag.positionId === pos.id && drag.moved ? drag : null;
-      const spec = resolveInstrumentSpec(pos.symbol, pos.digits);
       const quotes = deps.getCurrentQuotes(pos.symbol, pos.digits);
       const currentBid = quotes?.bid ?? pos.currentPrice;
 
@@ -783,8 +796,8 @@ export function attachReplayTradeOverlay(deps: ReplayTradeOverlayDeps): ReplayTr
           pill.dataset.side = sideLower;
           pill.className = `rp-chart-pill rp-pill-entry rp-side-${sideLower}`;
         }
-        const net = pos.netPnlUsd;
-        const netStr = formatUsdSigned(net);
+        const net = 'profit' in pos ? pos.profit : pos.netPnlUsd;
+        const netStr = deps.formatProfit?.(net) ?? formatUsdSigned(net);
         const netCls = net >= 0 ? 'pos' : 'neg';
         const entryHtml = `<span class="rp-pill-tag">${pos.side} ${pos.lots.toFixed(2)}</span><span class="rp-pill-pnl ${netCls}">${netStr}</span>`;
         if (pill.dataset.htmlSig !== entryHtml) {
@@ -816,16 +829,8 @@ export function attachReplayTradeOverlay(deps: ReplayTradeOverlayDeps): ReplayTr
           const key = `${pos.id}:sl`;
           wantedKeys.add(key);
           const pill = getOrCreatePill(key, 'sl', pos);
-          const impact = evaluateTargetImpact({
-            side: pos.side,
-            lots: pos.lots,
-            entryPrice: pos.openPrice,
-            targetPrice: slPrice,
-            spec,
-            currentBid,
-            lookupRate: deps.lookupRate,
-          });
-          const slHtml = `<span class="rp-pill-tag">SL</span><span>${formatPrice(slPrice, pos.digits)}</span><span class="rp-pill-impact">${formatUsdSigned(impact.usd)} (${impact.pips >= 0 ? '+' : ''}${impact.pips}p)</span>`;
+          const impact = impactLabel(pos, slPrice, currentBid);
+          const slHtml = `<span class="rp-pill-tag">SL</span><span>${formatPrice(slPrice, pos.digits)}</span><span class="rp-pill-impact">${impact}</span>`;
           if (pill.dataset.htmlSig !== slHtml) {
             pill.dataset.htmlSig = slHtml;
             const main = pill.querySelector('.rp-chart-pill-main') as HTMLElement;
@@ -846,16 +851,8 @@ export function attachReplayTradeOverlay(deps: ReplayTradeOverlayDeps): ReplayTr
           const key = `${pos.id}:tp`;
           wantedKeys.add(key);
           const pill = getOrCreatePill(key, 'tp', pos);
-          const impact = evaluateTargetImpact({
-            side: pos.side,
-            lots: pos.lots,
-            entryPrice: pos.openPrice,
-            targetPrice: tpPrice,
-            spec,
-            currentBid,
-            lookupRate: deps.lookupRate,
-          });
-          const tpHtml = `<span class="rp-pill-tag">TP</span><span>${formatPrice(tpPrice, pos.digits)}</span><span class="rp-pill-impact">${formatUsdSigned(impact.usd)} (${impact.pips >= 0 ? '+' : ''}${impact.pips}p)</span>`;
+          const impact = impactLabel(pos, tpPrice, currentBid);
+          const tpHtml = `<span class="rp-pill-tag">TP</span><span>${formatPrice(tpPrice, pos.digits)}</span><span class="rp-pill-impact">${impact}</span>`;
           if (pill.dataset.htmlSig !== tpHtml) {
             pill.dataset.htmlSig = tpHtml;
             const main = pill.querySelector('.rp-chart-pill-main') as HTMLElement;
@@ -896,23 +893,14 @@ export function attachReplayTradeOverlay(deps: ReplayTradeOverlayDeps): ReplayTr
     if (drag && drag.moved && drag.previewPrice !== null && dragBadgeEl) {
       const pos = positions.find((p) => p.id === drag!.positionId);
       if (pos && drag.activeKind) {
-        const spec = resolveInstrumentSpec(pos.symbol, pos.digits);
         const quotes = deps.getCurrentQuotes(pos.symbol, pos.digits);
         const bid = quotes?.bid ?? pos.currentPrice;
-        const impact = evaluateTargetImpact({
-          side: pos.side,
-          lots: pos.lots,
-          entryPrice: pos.openPrice,
-          targetPrice: drag.previewPrice,
-          spec,
-          currentBid: bid,
-          lookupRate: deps.lookupRate,
-        });
+        const impact = impactLabel(pos, drag.previewPrice, bid);
         const label = drag.activeKind === 'tp' ? 'Take Profit' : 'Stop Loss';
         const priceStr = formatPrice(drag.previewPrice, pos.digits);
         const yRel = Math.round(Math.max(8, Math.min(bounds.height - 30, drag.currY - bounds.top - 12)));
         const txt = drag.valid
-          ? `${label}: ${priceStr} · ${formatUsdSigned(impact.usd)} (${impact.pips >= 0 ? '+' : ''}${impact.pips}p)`
+          ? `${label}: ${priceStr} · ${impact}`
           : drag.invalidMsg || 'Invalid stop level';
         const nextBadgeSig = `${drag.valid ? drag.activeKind : 'invalid'}|${yRel}|${txt}`;
         if (nextBadgeSig !== lastBadgeSig) {

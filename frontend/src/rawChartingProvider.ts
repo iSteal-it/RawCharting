@@ -127,6 +127,24 @@ export class RawChartingLiveBridge {
   private currentTf: string;
   private replayActive = false;
   private watchlistActive = true;
+  private alertSymbols: string[] = [];
+  private demoSymbols: string[] = [];
+  setDemoSymbols(symbols:string[]) {
+    const next=[...new Set(symbols)].sort();
+    if (next.length===this.demoSymbols.length && next.every((s,i)=>s===this.demoSymbols[i])) return;
+    this.demoSymbols=next;
+    this.send({type:'demo_symbols',symbols:next});
+  }
+  private chartQuote?: {symbol: string, price: number};
+  currentChartPrice(symbol: string) {
+    return this.chartQuote?.symbol === symbol && !this.replayActive ? this.chartQuote.price : undefined;
+  }
+  onAlertPrices?: (prices: Record<string, number>) => void;
+
+  setAlertSymbols(symbols: string[]) {
+    this.alertSymbols = symbols;
+    this.send({ type: 'alerts', symbols });
+  }
   private tabVisible = true;
   private destroyed = false;
 
@@ -164,6 +182,8 @@ export class RawChartingLiveBridge {
     this.ws = ws;
 
     ws.onopen = () => {
+      if (this.demoSymbols.length) this.send({type:'demo_symbols',symbols:this.demoSymbols});
+      if (this.alertSymbols.length) this.setAlertSymbols(this.alertSymbols);
       if (this.replayActive) {
         this.send({ type: 'replay', active: true });
       }
@@ -183,7 +203,9 @@ export class RawChartingLiveBridge {
         return;
       }
 
-      if (msg.type === 'status' && msg.data) {
+      if (msg.type === 'alert_prices') {
+        this.onAlertPrices?.(msg.prices);
+      } else if (msg.type === 'status' && msg.data) {
         const status = msg.data as Mt5Status;
         if (status.connected) {
           setActiveBrokerName(status.broker_name);
@@ -231,6 +253,8 @@ export class RawChartingLiveBridge {
           this.latestTickBySymbol.set(cleanSym, emittedTick);
         }
         const bars = msg.bars as OHLCV[];
+        const close = bars.at(-1)?.close;
+        if (close && close > 0) this.chartQuote = {symbol: stripProviderPrefix(msg.symbol), price: close};
         for (const sub of this.barListeners) {
           if (sub.symbol !== msg.symbol || sub.tf !== msg.tf) continue;
           // Emit the previous bar if closed/updated, then the latest forming bar.

@@ -189,7 +189,7 @@ export function normalizeBrokerSymbol(symbol: string): string {
   return stripped.toUpperCase();
 }
 
-function resolveHeuristicSpec(symbol: string, digitsHint?: number | null): InstrumentSpec {
+export function resolveHeuristicSpec(symbol: string, digitsHint?: number | null): InstrumentSpec {
   const cleanSymbol = normalizeBrokerSymbol(symbol);
   const hasHint = typeof digitsHint === 'number' && Number.isFinite(digitsHint) && digitsHint >= 0;
 

@@ -88,6 +88,22 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(guard.call_args.kwargs["api_key"], "example-google")
 
     @patch("ai_providers.requests.post")
+    def test_restores_recent_chat_only_for_missing_session(self, post):
+        storage.save_ai_settings(provider="custom", endpoint="http://localhost:8000/v1",
+                                 model="local", tools=False)
+        post.return_value.status_code = 200
+        post.return_value.json.return_value = {"choices": [{"message": {"content": "ok"}}]}
+        agent = ai_agent.GeminiChartAgent(Mock())
+        history = [{"role": "user", "text": "Previous question"},
+                   {"role": "model", "text": "Previous answer"}]
+        for message in ("Follow up", "Continue"):
+            asyncio.run(agent.start_chat(session_id="restored", message=message, model=None,
+                                         thinking_level=None, active_skill_ids=[],
+                                         chart_context={}, history=history))
+            messages = post.call_args.kwargs["json"]["messages"]
+            self.assertEqual(sum(m["content"] == "Previous answer" for m in messages), 1)
+
+    @patch("ai_providers.requests.post")
     def test_text_only(self, post):
         storage.save_ai_settings(provider="custom", endpoint="http://localhost:8000/v1",
                                  model="local", tools=False)

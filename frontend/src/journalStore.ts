@@ -1,6 +1,8 @@
 import { dailyBehavior, holdBand, holdBands } from './journalBehavior';
+import { captureEquity } from './journalEquity';
 import {
   api,
+  type BrokerSymbolSpec,
   type JournalAccountConfig,
   type JournalBook,
   type JournalCustomFieldDef,
@@ -23,14 +25,15 @@ import {
   sanitizeNoteHtml,
   sanitizeSnapshotUrl,
 } from './noteRichEditor';
+import { normalizeBrokerSymbol, resolveHeuristicSpec } from './replayBrokerSpecs';
 import {
-  normalizeBrokerSymbol,
-  resolveInstrumentSpec,
-  setBrokerSymbolSpecs,
-} from './replayBrokerSpecs';
+  identifyPipRule, pipRule, pipStats, pipValues, pricePips, tradePips,
+  type PipOverrides, type PipStats,
+} from './journalPips';
 import {
   endOfDayMsInZone,
   formatInZoneClockTime,
+  dateKeyFromParts,
   formatInZoneCsvDateTime,
   formatInZoneDateInput,
   formatInZoneDateTimeInput,
@@ -80,6 +83,7 @@ export const JOURNAL_OUTCOME_META: Record<
 export interface ImportableTradeCandidate {
   source: Exclude<JournalSource, 'manual'>;
   sourceTradeId: string;
+  pipRule?: string;
   symbol: string;
   side: Exclude<JournalSide, ''>;
   lots: number;
@@ -149,7 +153,7 @@ export interface JournalDayBucket {
   count: number;
   wins: number;
   losses: number;
-  pips: number;
+  pipsByGroup: Map<string, number>;
   netCashflow: number;
   balanceOpsCount: number;
   entries: JournalEntry[];
@@ -198,6 +202,8 @@ export interface JournalAnalytics {
   worstTrade: JournalEntry | null;
   totalLots: number;
   avgLots: number | null;
+  pipGroups: PipStats[];
+  selectedPipGroup: string;
   totalPips: number | null;
   avgPips: number | null;
   avgWinPips: number | null;
@@ -356,23 +362,16 @@ export function inferTradingSession(tsMs: number): string {
 }
 
 export function computeTradePips(params: {
+  overrides?: PipOverrides;
+  pip_rule?: string;
   symbol: string;
   side: JournalSide;
   entry_price: number | null;
   exit_price: number | null;
   digits?: number | null;
 }): number | null {
-  const { symbol, side, entry_price, exit_price, digits } = params;
-  if (!symbol || !side || entry_price === null || exit_price === null) return null;
-  if (!Number.isFinite(entry_price) || !Number.isFinite(exit_price)) return null;
-  const spec = resolveInstrumentSpec(symbol, digits);
-  if (!spec.pipSize || spec.pipSize <= 0) return null;
-  const sign = side === 'BUY' ? 1 : -1;
-  const pips = ((exit_price - entry_price) * sign) / spec.pipSize;
-  if (!Number.isFinite(pips)) return null;
-  const ratio = spec.point > 0 ? spec.pipSize / spec.point : 10;
-  const decimals = ratio >= 50 ? 2 : 1;
-  return roundTo(pips, decimals);
+  const rule = pipRule(params.symbol, params.overrides, params.pip_rule);
+  return pricePips(params.side, params.entry_price, params.exit_price, rule?.size);
 }
 
 export function normalizeJournalEntry(raw: Partial<JournalEntry> & { id: string }): JournalEntry {
@@ -396,6 +395,9 @@ export function normalizeJournalEntry(raw: Partial<JournalEntry> & { id: string 
 
   return {
     id: raw.id,
+    sl_edited: !!raw.sl_edited,
+    tp_edited: !!raw.tp_edited,
+    rr_edited: !!raw.rr_edited,
     title: String(raw.title || ''),
     symbol: String(raw.symbol || '').trim(),
     timeframe: String(raw.timeframe || '').trim(),
@@ -414,6 +416,8 @@ export function normalizeJournalEntry(raw: Partial<JournalEntry> & { id: string 
     swap: cleanNum(raw.swap),
     fee: cleanNum(raw.fee),
     pips: cleanNum(raw.pips),
+    pip_rule: raw.pip_rule || '',
+    pip_manual: raw.pip_manual ?? (source !== 'mt5' && raw.pips != null),
     reason: String(raw.reason || '').trim(),
     open_time: cleanInt(raw.open_time),
     close_time: cleanInt(raw.close_time),
@@ -533,6 +537,15 @@ export function sanitizeCustomFieldDefs(raw: unknown): JournalCustomFieldDef[] {
     if (out.length >= 60) break;
   }
   return out;
+}
+
+// The store publishes a new derived array when an entry changes.
+const importedCurrencies = new WeakMap<JournalEntry[], string>();
+export function mt4Currency(rows: JournalEntry[]) {
+  if (!importedCurrencies.has(rows)) {
+    importedCurrencies.set(rows, rows.find(e => e.source_trade_id?.startsWith('mt4:'))?.account_currency || '');
+  }
+  return importedCurrencies.get(rows);
 }
 
 export function collectKnownCustomFieldKeys(
@@ -676,10 +689,7 @@ export function formatJournalPrice(
     return value.toFixed(digits);
   }
   const cleanSym = String(symbol || '').trim();
-  if (cleanSym) {
-    const spec = resolveInstrumentSpec(cleanSym);
-    return value.toFixed(Math.max(0, Math.min(8, spec.digits)));
-  }
+  if (cleanSym) return String(value);
   const abs = Math.abs(value);
   if (abs >= 1000) return value.toFixed(2);
   if (abs >= 10) return value.toFixed(3);
@@ -798,12 +808,11 @@ export interface JournalPricePlaceholders {
   sl: string;
   tp: string;
   rr: string;
-  pipsUnitLabel: string;
-  specSummary: string;
   digits: number;
 }
 
 export function computeJournalPricePlaceholders(params: {
+  pipSize?: number;
   symbol: string;
   side: JournalSide;
   digits?: number | null;
@@ -813,7 +822,8 @@ export function computeJournalPricePlaceholders(params: {
 }): JournalPricePlaceholders {
   const sym = (params.symbol || '').trim();
   const effSym = sym || 'EURUSD';
-  const spec = resolveInstrumentSpec(effSym, params.digits);
+  const spec = resolveHeuristicSpec(effSym, params.digits);
+  spec.pipSize = params.pipSize ?? pipRule(effSym)?.size ?? spec.point;
   const clean = spec.cleanSymbol || normalizeBrokerSymbol(effSym);
 
   let anchor =
@@ -873,21 +883,12 @@ export function computeJournalPricePlaceholders(params: {
       : sampleTp;
 
   const fmt = (v: number) => formatJournalPrice(v, spec.digits, effSym);
-  const pipsUnitLabel =
-    spec.assetClass === 'index'
-      ? 'Points'
-      : spec.assetClass === 'stock'
-        ? 'Ticks'
-        : 'Pips';
-
   return {
     entry: fmt(sampleEntry),
     exit: fmt(sampleExit),
     sl: fmt(sampleSl),
     tp: fmt(sampleTp),
     rr: '2.0',
-    pipsUnitLabel,
-    specSummary: `${spec.assetClass.toUpperCase()} · ${spec.digits}d · 1 ${pipsUnitLabel.slice(0, -1).toLowerCase()} = ${spec.pipSize} · Contract ${spec.contractSize}`,
     digits: spec.digits,
   };
 }
@@ -927,10 +928,9 @@ export function formatJournalDateTime(tsMs: number | undefined, timeZone?: strin
   if (!tsMs || !Number.isFinite(tsMs)) return '—';
   const norm = tsMs < 1e12 ? tsMs * 1000 : tsMs;
   const eff = timeZone?.trim();
-  const sameYear =
-    getZonedDateParts(norm, eff).year === getZonedDateParts(Date.now(), eff).year;
+  const p = getZonedDateParts(norm, eff);
+  const sameYear = p.year === getZonedDateParts(Date.now(), eff).year;
   if (eff) {
-    const p = getZonedDateParts(norm, eff);
     const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     const mon = months[p.month - 1] || 'Jan';
     const hour12 = p.hour % 12 || 12;
@@ -1011,7 +1011,6 @@ export interface DayStartEntryOption {
   comment: string;
   title: string;
   accountCurrency: string;
-  shortLabel: string;
 }
 
 export function isValidIsoDayString(dateStr: string): boolean {
@@ -1063,10 +1062,12 @@ export function filterEntriesForAccountAndRange(
   entries: JournalEntry[],
   accountKey: string,
   accountConfig: JournalAccountConfig | null | undefined,
-  scope: 'active' | 'all' = 'active',
+  includePracticeForEditing = false,
 ): JournalEntry[] {
   return entries.filter((e) => {
-    if (scope === 'active' && accountKey) {
+    if (accountKey) {
+      // The broker balance can only be reconciled with this account's actual deals.
+      if (!includePracticeForEditing && e.source !== 'mt5') return false;
       const entryAcct = (e.account_key || '').trim();
       if (entryAcct && entryAcct !== accountKey) {
         return false;
@@ -1154,10 +1155,8 @@ export function computeAccountStartingBalance(params: {
   allBalanceOps: Mt5BalanceOperation[];
   accountKey: string;
   accountConfig: JournalAccountConfig | null | undefined;
-  scope: 'active' | 'all';
 }): number | null {
   if (
-    params.scope !== 'active' ||
     typeof params.currentBalance !== 'number' ||
     !Number.isFinite(params.currentBalance)
   ) {
@@ -1170,7 +1169,6 @@ export function computeAccountStartingBalance(params: {
     params.allEntries,
     params.accountKey,
     anchorCfg,
-    'active',
   );
   const closedOutcomes = new Set<JournalOutcome>(['win', 'loss', 'breakeven']);
   const closedTradePnl = tradesSinceAnchor.reduce(
@@ -1195,19 +1193,27 @@ export function entryDurationMs(e: JournalEntry): number | null {
 }
 
 export function entryEffectivePips(e: JournalEntry): number | null {
-  if (e.pips !== null && e.pips !== undefined && Number.isFinite(e.pips)) return e.pips;
-  return computeTradePips({
-    symbol: e.symbol,
-    side: e.side,
-    entry_price: e.entry_price,
-    exit_price: e.exit_price,
-    digits: e.digits,
-  });
+  return tradePips(e).pips;
+}
+
+export function tradingDayResult(pnl: number) {
+  return pnl > 0.01 ? 'green' : pnl < -0.01 ? 'red' : 'flat';
+}
+
+const notePreviews = new WeakMap<JournalEntry,{html:string; text:string}>();
+export function journalPreview(entry: JournalEntry) {
+  if (!entry.content_html) return '';
+  const cached=notePreviews.get(entry);
+  if(cached?.html===entry.content_html)return cached.text;
+  const text=extractNotePreviewText(entry.content_html);
+  notePreviews.set(entry,{html:entry.content_html,text});
+  return text;
 }
 
 export function computeJournalAnalytics(
   entries: JournalEntry[],
   opts?: {
+    pipGroup?: string;
     currentBalance?: number | null;
     startingBalance?: number | null;
     balanceOps?: Mt5BalanceOperation[];
@@ -1253,15 +1259,6 @@ export function computeJournalAnalytics(
   let totalLots = 0;
   let lotsCount = 0;
 
-  let pipsSum = 0;
-  let pipsCount = 0;
-  let winPipsSum = 0;
-  let winPipsCount = 0;
-  let lossPipsSum = 0;
-  let lossPipsCount = 0;
-  let bestPips: number | null = null;
-  let worstPips: number | null = null;
-
   let holdSum = 0;
   let holdCount = 0;
   let winHoldSum = 0;
@@ -1285,9 +1282,7 @@ export function computeJournalAnalytics(
     }
     todosTotalAll += Number(e.todos_total || 0);
     todosDoneAll += Number(e.todos_done || 0);
-    const hasNotes =
-      Boolean(extractNotePreviewText(e.content_html)) &&
-      !e.content_html.startsWith('<p><strong>Synced from MT5');
+    const hasNotes = !e.content_html.startsWith('<p><strong>Synced from MT5') && Boolean(journalPreview(e));
     const hasActiveCustomVal = hasExplicitCustomDefs
       ? Object.entries(e.custom_fields || {}).some(
           ([k, v]) => activeCustomKeysLower.has(k.toLowerCase()) && String(v ?? '').trim().length > 0,
@@ -1310,6 +1305,20 @@ export function computeJournalAnalytics(
       Number(b.traded_at || b.close_time || b.created_at || 0),
   );
 
+  // Use the exact instant, including across DST transitions. Reuse for time breakdowns.
+  const dates=new Map<number,{day:string; hour:string; weekday:number}>();
+  const local=(time:number)=>{
+    let parts=dates.get(time);
+    if(!parts){
+      const p=getZonedDateParts(time,opts?.timeZone);
+      parts={day:dateKeyFromParts(p),hour:String(p.hour).padStart(2,'0')+':00',weekday:p.weekday};
+      dates.set(time,parts);
+    }
+    return parts;
+  };
+  const pipGroups = pipStats(chronological);
+  const selectedPips = pipGroups.find(g => g.name === opts?.pipGroup) ?? pipGroups[0];
+
   // Sum totals before walking curves so startingBalance & Time-Weighted Return (TWR) stay exact.
   const preTradesNet = chronological.reduce((acc, e) => acc + (e.pnl ?? 0), 0);
   const preCashflowNet = sortedCashflows.reduce((acc, op) => acc + (op.amount ?? 0), 0);
@@ -1319,7 +1328,9 @@ export function computeJournalAnalytics(
       : typeof opts?.currentBalance === 'number' && Number.isFinite(opts.currentBalance)
         ? roundTo(opts.currentBalance - preTradesNet - preCashflowNet, 2)
         : null;
-  const hasValidStartBal = startingBalance !== null && startingBalance > 0;
+  // A journal can start immediately before its first funding transfer at zero.
+  // Validate capital after processing cash flows, at each trade in chronological order.
+  let twrValid = startingBalance !== null && startingBalance >= 0;
 
   let totalDeposits = 0;
   let totalWithdrawals = 0;
@@ -1395,14 +1406,14 @@ export function computeJournalAnalytics(
         opType: op.op_type,
       });
 
-      const dateKey = toLocalDateKey(op.time_ms || Date.now(), opts?.timeZone);
+      const dateKey = local(op.time_ms || Date.now()).day;
       const existing = dailyMap.get(dateKey) ?? {
         dateKey,
         pnl: 0,
         count: 0,
         wins: 0,
         losses: 0,
-        pips: 0,
+        pipsByGroup: new Map<string, number>(),
         netCashflow: 0,
         balanceOpsCount: 0,
         entries: [],
@@ -1468,20 +1479,7 @@ export function computeJournalAnalytics(
       }
     }
 
-    const pipsVal = activeFields.pips ? entryEffectivePips(e) : null;
-    if (pipsVal !== null) {
-      pipsSum += pipsVal;
-      pipsCount += 1;
-      if (e.status === 'win') {
-        winPipsSum += pipsVal;
-        winPipsCount += 1;
-      } else if (e.status === 'loss') {
-        lossPipsSum += pipsVal;
-        lossPipsCount += 1;
-      }
-      if (bestPips === null || pipsVal > bestPips) bestPips = pipsVal;
-      if (worstPips === null || pipsVal < worstPips) worstPips = pipsVal;
-    }
+    const { pips: pipsVal, pip_group: pipGroup } = tradePips(e);
 
     const durMs = entryDurationMs(e);
     if (durMs !== null) {
@@ -1502,7 +1500,9 @@ export function computeJournalAnalytics(
     }
 
     // Time-Weighted Return (TWR) isolates trading % from mid-period deposits/withdrawals
-    if (hasValidStartBal && runningBalance > 0) {
+    // Never silently skip an unfunded trade and present a partial return.
+    if (runningBalance <= 0) twrValid = false;
+    if (twrValid) {
       const subRet = Math.max(-1, pnlVal / runningBalance);
       twrFactor *= 1 + subRet;
       if (twrFactor > twrPeak) twrPeak = twrFactor;
@@ -1542,14 +1542,14 @@ export function computeJournalAnalytics(
       drawdownUsd: dd,
     });
 
-    const dateKey = toLocalDateKey(tradedAtMs || Date.now(), opts?.timeZone);
+    const dateKey = local(tradedAtMs || Date.now()).day;
     const existing = dailyMap.get(dateKey) ?? {
       dateKey,
       pnl: 0,
       count: 0,
       wins: 0,
       losses: 0,
-      pips: 0,
+      pipsByGroup: new Map<string, number>(),
       netCashflow: 0,
       balanceOpsCount: 0,
       entries: [],
@@ -1558,7 +1558,9 @@ export function computeJournalAnalytics(
     existing.count += 1;
     if (e.status === 'win') existing.wins += 1;
     if (e.status === 'loss') existing.losses += 1;
-    if (pipsVal !== null) existing.pips = roundTo(existing.pips + pipsVal, 1);
+    if (pipsVal != null && pipGroup) {
+      existing.pipsByGroup.set(pipGroup, roundTo((existing.pipsByGroup.get(pipGroup) ?? 0) + pipsVal, 2));
+    }
     existing.entries.push(e);
     dailyMap.set(dateKey, existing);
   }
@@ -1621,9 +1623,9 @@ export function computeJournalAnalytics(
   const endingBalance =
     startingBalance !== null ? roundTo(startingBalance + netPnl + netCashflow, 2) : null;
   const returnPct =
-    hasValidStartBal && closed.length > 0 ? roundTo((twrFactor - 1) * 100, 2) : null;
+    twrValid && closed.length > 0 ? roundTo((twrFactor - 1) * 100, 2) : null;
   const maxDrawdownPct =
-    hasValidStartBal && maxTwrDdPct > 0 ? roundTo(maxTwrDdPct, 2) : null;
+    twrValid && maxTwrDdPct > 0 ? roundTo(maxTwrDdPct, 2) : null;
   const recoveryFactor =
     maxDrawdown > 0 ? roundTo(netPnl / maxDrawdown, 2) : netPnl > 0 && closed.length > 0 ? Infinity : null;
 
@@ -1634,8 +1636,9 @@ export function computeJournalAnalytics(
   let bestDay: JournalDayBucket | null = null;
   let worstDay: JournalDayBucket | null = null;
   for (const d of tradingDayBars) {
-    if (d.pnl > 0.01) greenDays += 1;
-    else if (d.pnl < -0.01) redDays += 1;
+    const result = tradingDayResult(d.pnl);
+    if (result === 'green') greenDays += 1;
+    else if (result === 'red') redDays += 1;
     if (!bestDay || d.pnl > bestDay.pnl) bestDay = d;
     if (!worstDay || d.pnl < worstDay.pnl) worstDay = d;
   }
@@ -1670,7 +1673,7 @@ export function computeJournalAnalytics(
     };
   }
 
-  const behavior = dailyBehavior(closed, time => toLocalDateKey(time, opts?.timeZone));
+  const behavior = dailyBehavior(closed, time => local(time).day);
 
   function buildGroup(keyFn: (e: JournalEntry) => string | string[], sortByKey = false): JournalGroupStat[] {
     const map = new Map<
@@ -1685,6 +1688,7 @@ export function computeJournalAnalytics(
         totalLots: number;
         pipsSum: number;
         pipsCount: number;
+        pipGroups: Set<string>;
         rrSum: number;
         rrCount: number;
         holdSum: number;
@@ -1703,6 +1707,7 @@ export function computeJournalAnalytics(
         totalLots: 0,
         pipsSum: 0,
         pipsCount: 0,
+        pipGroups: new Set<string>(),
         rrSum: 0,
         rrCount: 0,
         holdSum: 0,
@@ -1716,8 +1721,9 @@ export function computeJournalAnalytics(
       if (pVal > 0) cur.grossProfit += pVal;
       else if (pVal < 0) cur.grossLoss += Math.abs(pVal);
       if (activeFields.lots && e.lots !== null && Number.isFinite(e.lots)) cur.totalLots += e.lots;
-      const pipsV = activeFields.pips ? entryEffectivePips(e) : null;
-      if (pipsV !== null) {
+      const { pips: pipsV, pip_group } = tradePips(e);
+      if (pipsV !== null && pip_group) {
+        cur.pipGroups.add(pip_group);
         cur.pipsSum += pipsV;
         cur.pipsCount += 1;
       }
@@ -1752,7 +1758,7 @@ export function computeJournalAnalytics(
         profitFactor:
           s.grossLoss > 0 ? roundTo(s.grossProfit / s.grossLoss, 2) : s.grossProfit > 0 ? Infinity : null,
         totalLots: roundTo(s.totalLots, 2),
-        totalPips: s.pipsCount > 0 ? roundTo(s.pipsSum, 1) : null,
+        totalPips: s.pipsCount === s.count && s.pipGroups.size === 1 ? roundTo(s.pipsSum, 2) : null,
         avgRR: s.rrCount > 0 ? roundTo(s.rrSum / s.rrCount, 2) : null,
         avgHoldMs: s.holdCount > 0 ? Math.round(s.holdSum / s.holdCount) : null,
       };
@@ -1795,12 +1801,14 @@ export function computeJournalAnalytics(
     worstTrade,
     totalLots: roundTo(totalLots, 2),
     avgLots: lotsCount > 0 ? roundTo(totalLots / lotsCount, 2) : null,
-    totalPips: pipsCount > 0 ? roundTo(pipsSum, 1) : null,
-    avgPips: pipsCount > 0 ? roundTo(pipsSum / pipsCount, 1) : null,
-    avgWinPips: winPipsCount > 0 ? roundTo(winPipsSum / winPipsCount, 1) : null,
-    avgLossPips: lossPipsCount > 0 ? roundTo(lossPipsSum / lossPipsCount, 1) : null,
-    bestPips,
-    worstPips,
+    pipGroups,
+    selectedPipGroup: selectedPips?.name ?? '',
+    totalPips: selectedPips?.net ?? null,
+    avgPips: selectedPips?.average ?? null,
+    avgWinPips: selectedPips?.avgWin ?? null,
+    avgLossPips: selectedPips?.avgLoss ?? null,
+    bestPips: selectedPips?.best ?? null,
+    worstPips: selectedPips?.worst ?? null,
     avgHoldMs: holdCount > 0 ? Math.round(holdSum / holdCount) : null,
     avgWinHoldMs: winHoldCount > 0 ? Math.round(winHoldSum / winHoldCount) : null,
     avgLossHoldMs: lossHoldCount > 0 ? Math.round(lossHoldSum / lossHoldCount) : null,
@@ -1850,23 +1858,11 @@ export function computeJournalAnalytics(
     bySide: buildGroup((e) => e.side || 'Unspecified'),
     byEmotion: activeFields.emotion ? buildGroup((e) => e.emotion) : [],
     byReason: buildGroup((e) => e.reason || 'Manual'),
-    byHour: buildGroup(
-      (e) => {
-        const parts = getZonedDateParts(
-          Number(e.open_time || e.traded_at || e.created_at || 0),
-          opts?.timeZone,
-        );
-        return `${String(parts.hour).padStart(2, '0')}:00`;
-      },
-      true,
-    ),
+    byHour: buildGroup(e => local(Number(e.open_time || e.traded_at || e.created_at || 0)).hour,true),
     byWeekday: buildGroup(
       (e) =>
         weekdays[
-          getZonedDateParts(
-            Number(e.traded_at || e.close_time || e.created_at || 0),
-            opts?.timeZone,
-          ).weekday
+          local(Number(e.traded_at || e.close_time || e.created_at || 0)).weekday
         ] || '—',
     ).sort((a, b) => (weekdayOrder[a.name] ?? 9) - (weekdayOrder[b.name] ?? 9)),
     activeFields,
@@ -1962,14 +1958,16 @@ export function loadSimImportCandidates(source: 'live_demo' | 'replay'): Importa
 export async function fetchMt5ImportCandidates(
   days = 30,
   symbolFilter = '*',
+  status: Mt5Status,
 ): Promise<ImportableTradeCandidate[]> {
+  if (!status.connected || !status.journal_terminal) throw new Error('Connect the locked MT5 terminal first.');
   const toMs = Date.now() + 60_000;
   const fromMs = Date.now() - Math.max(1, days) * 86_400_000;
-  const res = await api.getTradeHistory(symbolFilter || '*', fromMs, toMs, true);
-  if (res.symbol_specs) {
-    setBrokerSymbolSpecs(res.symbol_specs);
+  const res = await api.getTradeHistory(symbolFilter || '*', fromMs, toMs, true, undefined, status.journal_terminal);
+  if (deriveMt5AccountKey({ ...res, connected: true }) !== deriveMt5AccountKey(status)) {
+    throw new Error('MT5 account changed. Refresh the trade list.');
   }
-  return mapMt5HistoryToCandidates(res.closed_trades ?? [], res.open_positions ?? []);
+  return mapMt5HistoryToCandidates(res.closed_trades ?? [], res.open_positions ?? [], res.symbol_specs);
 }
 
 export async function loadDayStartEntryOptions(params: {
@@ -1988,12 +1986,7 @@ export async function loadDayStartEntryOptions(params: {
 
   const acctCurrencyFallback = params.mt5Status?.account_currency || 'USD';
 
-  for (const e of params.entries) {
-    if (params.accountKey) {
-      const entryAcct = (e.account_key || '').trim();
-      if (entryAcct && entryAcct !== params.accountKey) continue;
-      if (!entryAcct && e.source === 'mt5') continue;
-    }
+  for (const e of filterEntriesForAccountAndRange(params.entries, params.accountKey, null)) {
     const timeMs = getJournalEntryEffectiveTime(e);
     if (timeMs < dayStartMs || timeMs > dayEndMs) continue;
     const key = getJournalEntryStableKey(e);
@@ -2015,15 +2008,14 @@ export async function loadDayStartEntryOptions(params: {
       comment: '',
       title: formatEntryDisplayTitle(e),
       accountCurrency: e.account_currency || acctCurrencyFallback,
-      shortLabel: '',
     });
   }
 
   let fetchError: string | null = null;
   const liveKey = deriveMt5AccountKey(params.mt5Status);
-  if (params.mt5Status?.connected && (!params.accountKey || liveKey === params.accountKey)) {
+  if (params.mt5Status?.connected && params.mt5Status.journal_terminal && liveKey === params.accountKey) {
     try {
-      const hist = await api.getTradeHistory('*', dayStartMs, dayEndMs, true);
+      const hist = await api.getTradeHistory('*', dayStartMs, dayEndMs, true, undefined, params.mt5Status.journal_terminal);
       if (deriveMt5AccountKey({ ...hist, connected: true }) !== liveKey) {
         throw new Error('MT5 account changed while loading trades. Refresh and try again.');
       }
@@ -2053,7 +2045,6 @@ export async function loadDayStartEntryOptions(params: {
           comment: c.comment || '',
           title: existing?.title || `${c.symbol} ${c.side === 'BUY' ? 'Long' : 'Short'}`,
           accountCurrency: ccy,
-          shortLabel: '',
         });
       }
 
@@ -2079,7 +2070,6 @@ export async function loadDayStartEntryOptions(params: {
           comment: op.comment || '',
           title: op.label,
           accountCurrency: ccy,
-          shortLabel: '',
         });
       }
     } catch (err: any) {
@@ -2091,25 +2081,13 @@ export async function loadDayStartEntryOptions(params: {
     (a, b) => a.timeMs - b.timeMs || compareJournalChronoKeys(a.key, b.key),
   );
 
-  for (let i = 0; i < list.length; i += 1) {
-    const item = list[i];
-    const clock = formatJournalClockTime(item.timeMs, false, params.timeZone);
-    if (item.entryKind === 'balance') {
-      const amt =
-        item.pnl !== null ? ` (${formatJournalPnl(item.pnl, true, item.accountCurrency)})` : '';
-      item.shortLabel = `#${i + 1} · ${clock} ${item.title}${amt}`;
-    } else {
-      const name = [item.symbol, item.side].filter(Boolean).join(' ') || item.title || 'Trade';
-      item.shortLabel = `#${i + 1} · ${clock} ${name}`;
-    }
-  }
-
   return { options: list, error: fetchError };
 }
 
 export function mapMt5HistoryToCandidates(
   closedTrades: Mt5ClosedTrade[],
   openPositions: Mt5OpenPosition[],
+  specs?: Record<string, BrokerSymbolSpec>,
 ): ImportableTradeCandidate[] {
   const out: ImportableTradeCandidate[] = [];
 
@@ -2118,6 +2096,7 @@ export function mapMt5HistoryToCandidates(
       source: 'mt5',
       sourceTradeId: `mt5:${pos.id}`,
       symbol: pos.symbol,
+      pipRule: identifyPipRule(pos.symbol, specs?.[pos.symbol]),
       side: pos.side,
       lots: pos.lots,
       entryPrice: pos.open_price,
@@ -2145,6 +2124,7 @@ export function mapMt5HistoryToCandidates(
       source: 'mt5',
       sourceTradeId: `mt5:${tr.id}`,
       symbol: tr.symbol,
+      pipRule: identifyPipRule(tr.symbol, specs?.[tr.symbol]),
       side: tr.side,
       lots: tr.lots,
       entryPrice: tr.open_price,
@@ -2178,6 +2158,7 @@ export function candidateToJournalPayload(
     accountKey?: string;
     accountCurrency?: string;
     isAutoSync?: boolean;
+    pipOverrides?: PipOverrides;
   },
 ): JournalEntrySavePayload {
   const rr = computeTradeRR({
@@ -2193,6 +2174,8 @@ export function candidateToJournalPayload(
     entry_price: c.entryPrice,
     exit_price: c.exitPrice,
     digits: c.digits,
+    pip_rule: c.pipRule,
+    overrides: opts?.pipOverrides,
   });
   const sourceLabel = c.source === 'mt5' ? 'MT5' : c.source === 'live_demo' ? 'Live Demo' : 'Replay';
   const sideLabel = c.side === 'BUY' ? 'Long' : 'Short';
@@ -2219,6 +2202,8 @@ export function candidateToJournalPayload(
     swap: c.swap ?? null,
     fee: c.fee ?? null,
     pips,
+    pip_rule: c.pipRule,
+    pip_manual: false,
     reason: c.reason,
     open_time: c.openTime ?? null,
     close_time: c.closeTime ?? null,
@@ -2331,6 +2316,8 @@ export function buildJournalCsvContent(
     },
     { fid: 'session', header: 'Session', getVal: (e) => e.session },
     { fid: 'lots', header: 'Lots', getVal: (e) => e.lots ?? '' },
+    { fid: 'pips', header: 'Pip group', getVal: (e) => tradePips(e).pip_group ?? '' },
+    { fid: 'pips', header: 'Pip size', getVal: (e) => e.pip_size ?? '' },
     { fid: 'pips', header: 'Pips', getVal: (e) => entryEffectivePips(e) ?? '' },
     { header: 'Entry Price', getVal: (e) => e.entry_price ?? '' },
     { header: 'Exit Price', getVal: (e) => e.exit_price ?? '' },
@@ -2470,6 +2457,8 @@ function normalizeBucket(raw: Partial<JournalLocalBucket> | null | undefined): J
     : [];
   const settingsRaw = raw?.settings;
   const settings: JournalSettingsResponse = {
+    mt5_binding: settingsRaw?.mt5_binding,
+    pip_overrides: settingsRaw?.pip_overrides,
     last_account_key: typeof settingsRaw?.last_account_key === 'string' ? settingsRaw.last_account_key : '',
     accounts:
       settingsRaw?.accounts && typeof settingsRaw.accounts === 'object' ? settingsRaw.accounts : {},
@@ -2666,11 +2655,12 @@ function loadStoreMirror(): LocalJournalStoreMirror {
   };
 }
 
-function saveStoreMirror(mirror: LocalJournalStoreMirror): void {
+function saveStoreMirror(mirror: LocalJournalStoreMirror): boolean {
   try {
     localStorage.setItem(JOURNAL_STORE_STORAGE_KEY, JSON.stringify(mirror));
+    return true;
   } catch {
-    // ignore storage quota errors
+    return false;
   }
 }
 
@@ -2694,9 +2684,12 @@ export interface JournalStore {
   deleteJournal: (journalId: string) => Promise<void>;
   getEntries: () => JournalEntry[];
   getEntry: (id: string) => JournalEntry | null;
-  getBalanceOps: (accountKey?: string) => Mt5BalanceOperation[];
+  getBalanceOps: (accountKey: string) => Mt5BalanceOperation[];
+  restoreCashflows: (jid: string, accountKey: string, ops: Mt5BalanceOperation[]) => void;
   getUiPrefs: () => { activeEntryId: string | null; listOpen: boolean; detailsOpen: boolean };
   setUiPrefs: (patch: Partial<{ activeEntryId: string | null; listOpen: boolean; detailsOpen: boolean }>) => void;
+  recalculatePips: (overrides: PipOverrides, visible: boolean) => Promise<number>;
+  bindTerminal: (jid: string, path: string, accountKey: string) => Promise<void>;
   getSettings: () => JournalSettingsResponse;
   getAccountConfig: (accountKey: string) => JournalAccountConfig | null;
   loadSettingsFromServer: (journalId?: string) => Promise<JournalSettingsResponse>;
@@ -2728,8 +2721,9 @@ export interface JournalStore {
   destroy: () => void;
 }
 
-export function createJournalStore(): JournalStore {
+export function createJournalStore(editing:()=>boolean = ()=>false): JournalStore {
   const initial = loadStoreMirror();
+  const emptyOps: Mt5BalanceOperation[] = [];
   let activeJournalId = initial.activeJournalId;
   let journals: JournalBook[] = initial.journals;
   let listOpen = initial.listOpen;
@@ -2747,6 +2741,28 @@ export function createJournalStore(): JournalStore {
   const tabId = generateJournalId();
   const channel =
     typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(JOURNAL_SYNC_CHANNEL) : null;
+
+  // Navigating the list must not serialize every trade or trigger a cross-tab history reload.
+  const selectionKey = (jid: string) => 'rawcharting.journal.selection.' + jid;
+  const pendingSelections = new Map<string, string | null>();
+  function selectedEntry(jid: string) {
+    if (pendingSelections.has(jid)) return pendingSelections.get(jid) ?? null;
+    const bucket = ensureBucket(jid);
+    try {
+      const stored = localStorage.getItem(selectionKey(jid));
+      if (stored !== null) return stored || null;
+    } catch { /* The in-memory selection still works with storage disabled. */ }
+    return bucket.activeEntryId;
+  }
+  function rememberEntry(jid: string, entry: string | null) {
+    ensureBucket(jid).activeEntryId = entry;
+    try {
+      localStorage.setItem(selectionKey(jid), entry ?? '');
+      pendingSelections.delete(jid);
+    } catch {
+      pendingSelections.set(jid, entry);
+    }
+  }
 
   function ensureBucket(jid: string): JournalLocalBucket {
     let bucket = buckets.get(jid);
@@ -2783,7 +2799,7 @@ export function createJournalStore(): JournalStore {
     journals = journals.map((j) => (j.id === jid ? { ...j, entry_count: bucket.entries.length } : j));
   }
 
-  function persist(): void {
+  function persist(): boolean {
     const serializedBuckets: Record<string, JournalLocalBucket> = {};
     for (const [jid, bucket] of buckets.entries()) {
       serializedBuckets[jid] = {
@@ -2792,7 +2808,7 @@ export function createJournalStore(): JournalStore {
         deletedIds: Array.from(getDeletedSet(jid)),
       };
     }
-    saveStoreMirror({
+    return saveStoreMirror({
       activeJournalId,
       journals,
       listOpen,
@@ -2801,8 +2817,27 @@ export function createJournalStore(): JournalStore {
     });
   }
 
+  // Re-derive legacy values on read, including offline mirrors. Keep dirty record identity intact.
+  const calculated = new WeakMap<JournalEntry, { rules: string; row: JournalEntry }>();
+  let preview: {source:JournalEntry[]; rules:string; entries:JournalEntry[]; index:Map<string,JournalEntry>} | undefined;
+  function getEntries(): JournalEntry[] {
+    const bucket = ensureBucket(activeJournalId);
+    const rules = bucket.settings.pip_overrides;
+    const signature = JSON.stringify(rules ?? {});
+    if(preview?.source===bucket.entries && preview.rules===signature)return preview.entries;
+    const entries = bucket.entries.map(e => {
+      const cached = calculated.get(e);
+      if (cached && cached.rules === signature) return cached.row;
+      const row = { ...e, ...pipValues(e, rules) };
+      calculated.set(e, { rules:signature, row });
+      return row;
+    });
+    preview={source:bucket.entries, rules:signature, entries, index:new Map(entries.map(e=>[e.id,e]))};
+    return entries;
+  }
+
   function emit(reason: JournalStoreEventReason): void {
-    const currentEntries = ensureBucket(activeJournalId).entries;
+    const currentEntries = getEntries();
     for (const cb of listeners) cb(currentEntries, reason);
   }
 
@@ -2822,14 +2857,23 @@ export function createJournalStore(): JournalStore {
 
   function applyFreshMirror(): void {
     const fresh = loadStoreMirror();
-    activeJournalId = fresh.activeJournalId;
+    if (!editing() || !fresh.journals.some(j=>j.id===activeJournalId)) activeJournalId = fresh.activeJournalId;
     journals = fresh.journals;
     listOpen = fresh.listOpen;
     detailsOpen = fresh.detailsOpen;
-    buckets.clear();
-    dirtyIdsByJournal.clear();
-    deletedIdsByJournal.clear();
+    // Keep pending writes attached to the same bucket until they settle.
+    const pending=new Set<string>();
+    for (const jid of buckets.keys()) {
+      if (getDirtySet(jid).size || getDeletedSet(jid).size) {
+        pending.add(jid);
+      } else {
+        buckets.delete(jid);
+        dirtyIdsByJournal.delete(jid);
+        deletedIdsByJournal.delete(jid);
+      }
+    }
     for (const [jid, bucket] of Object.entries(fresh.buckets)) {
+      if (pending.has(jid)) continue;
       buckets.set(jid, bucket);
       dirtyIdsByJournal.set(jid, new Set(bucket.dirtyIds));
       deletedIdsByJournal.set(jid, new Set(bucket.deletedIds));
@@ -2877,9 +2921,9 @@ export function createJournalStore(): JournalStore {
     const prevActive = activeJournalId;
     const validIds = new Set(res.journals.map((j) => j.id));
     journals = res.journals.length > 0 ? res.journals : [{ id: DEFAULT_JOURNAL_ID, name: 'Main Journal' }];
-    activeJournalId = validIds.has(res.active_journal_id)
-      ? res.active_journal_id
-      : journals[0].id;
+    if (!editing() || !validIds.has(activeJournalId)) {
+      activeJournalId = validIds.has(res.active_journal_id) ? res.active_journal_id : journals[0].id;
+    }
 
     for (const key of Array.from(buckets.keys())) {
       if (!validIds.has(key)) {
@@ -2894,8 +2938,10 @@ export function createJournalStore(): JournalStore {
   }
 
   async function loadJournalsFromServer(): Promise<{ active_journal_id: string; journals: JournalBook[] }> {
+    const requested=activeJournalId;
     try {
       const res = await api.getJournals();
+      if(requested!==activeJournalId)return {active_journal_id:activeJournalId,journals};
       const switched = applyJournalsResponse(res);
       emit('journals');
       if (switched) {
@@ -2918,8 +2964,8 @@ export function createJournalStore(): JournalStore {
     broadcastMutation('journals-updated');
     try {
       const res = await api.setActiveJournal(clean);
+      if(activeJournalId!==clean)return;
       applyJournalsResponse(res);
-      persist();
       emit('journals');
       broadcastMutation('journals-updated');
     } catch {
@@ -2960,6 +3006,8 @@ export function createJournalStore(): JournalStore {
 
   async function deleteJournal(journalId: string): Promise<void> {
     const res = await api.deleteJournal(journalId);
+    pendingSelections.delete(journalId);
+    try { localStorage.removeItem(selectionKey(journalId)); } catch { /* Storage disabled */ }
     buckets.delete(journalId);
     dirtyIdsByJournal.delete(journalId);
     deletedIdsByJournal.delete(journalId);
@@ -2972,9 +3020,13 @@ export function createJournalStore(): JournalStore {
 
   async function loadSettingsFromServer(targetJournalId = activeJournalId): Promise<JournalSettingsResponse> {
     const bucket = ensureBucket(targetJournalId);
+    const previous = bucket.settings;
     try {
       const serverSettings = await api.getJournalSettings(targetJournalId);
+      if (bucket.settings !== previous || buckets.get(targetJournalId)!==bucket) return bucket.settings;
       bucket.settings = {
+        pip_overrides: serverSettings.pip_overrides ?? bucket.settings.pip_overrides,
+        mt5_binding: serverSettings.mt5_binding ?? bucket.settings.mt5_binding,
         last_account_key: serverSettings.last_account_key || bucket.settings.last_account_key || '',
         accounts: { ...bucket.settings.accounts, ...(serverSettings.accounts || {}) },
         hidden_builtin_fields:
@@ -3007,6 +3059,9 @@ export function createJournalStore(): JournalStore {
     targetJournalId = activeJournalId,
   ): Promise<JournalSettingsResponse> {
     const bucket = ensureBucket(targetJournalId);
+    if (bucket.settings.mt5_binding && bucket.settings.mt5_binding.account_key !== accountKey) {
+      throw new Error('This journal is locked to a different MT5 account.');
+    }
     const prev = bucket.settings.accounts[accountKey];
     const nextCfg: JournalAccountConfig = {
       account_key: accountKey,
@@ -3044,11 +3099,14 @@ export function createJournalStore(): JournalStore {
         [accountKey]: nextCfg,
       },
     };
+    const pending=bucket.settings;
+    // A broker sync publishes the complete snapshot once after saving its account.
+    const brokerSync=patch.last_synced_at!==undefined;
     persist();
-    if (targetJournalId === activeJournalId) {
-      emit('settings');
+    if (!brokerSync) {
+      if (targetJournalId === activeJournalId) emit('settings');
+      broadcastMutation('settings-updated');
     }
-    broadcastMutation('settings-updated');
 
     try {
       const saved = await api.saveJournalSettings({
@@ -3056,6 +3114,7 @@ export function createJournalStore(): JournalStore {
         last_account_key: setAsLast ? accountKey : undefined,
         account_config: nextCfg,
       });
+      if (pending!==bucket.settings || buckets.get(targetJournalId)!==bucket) return bucket.settings;
       bucket.settings = {
         ...saved,
         hidden_builtin_fields: sanitizeHiddenBuiltinFields(saved.hidden_builtin_fields),
@@ -3065,11 +3124,13 @@ export function createJournalStore(): JournalStore {
             ? saved.journal_timezone.trim()
             : bucket.settings.journal_timezone || 'local',
       };
-      persist();
-      if (targetJournalId === activeJournalId) {
-        emit('settings');
+      if (JSON.stringify(pending)!==JSON.stringify(bucket.settings)) {
+        persist();
+        if (!brokerSync) {
+          if (targetJournalId === activeJournalId) emit('settings');
+          broadcastMutation('settings-updated');
+        }
       }
-      broadcastMutation('settings-updated');
     } catch {
       // Local settings remain stored
     }
@@ -3140,30 +3201,36 @@ export function createJournalStore(): JournalStore {
     const dirty = getDirtySet(jid);
     const deleted = getDeletedSet(jid);
     const merged = new Map<string, JournalEntry>();
+    const previous = new Map(bucket.entries.map(e=>[e.id,e]));
     for (const entry of entries) {
-      if (!deleted.has(entry.id)) merged.set(entry.id, normalizeJournalEntry(entry));
+      if (deleted.has(entry.id) || dirty.has(entry.id)) continue;
+      const row=normalizeJournalEntry(entry);
+      const old=previous.get(entry.id);
+      // Preserve derived pips and cached note previews on an unchanged broker snapshot.
+      const same=old && old.updated_at===row.updated_at && (Object.keys(row) as (keyof JournalEntry)[]).every(k=>
+        old[k]===row[k] || ((k==='tags'||k==='custom_fields') && JSON.stringify(old[k])===JSON.stringify(row[k])));
+      merged.set(entry.id, same ? old! : row);
     }
     for (const local of bucket.entries) {
       if (dirty.has(local.id)) merged.set(local.id, local);
     }
-    bucket.entries = sortJournalEntries(Array.from(merged.values()));
+    if(merged.size!==bucket.entries.length || bucket.entries.some(e=>merged.get(e.id)!==e)){
+      bucket.entries = sortJournalEntries(Array.from(merged.values()));
+    }
     syncBookEntryCount(jid);
-    persist();
   }
 
-  let mt5SyncPromise: Promise<{
+  const syncs = new Map<string,Promise<{
     status: 'synced' | 'needs_start_date' | 'disconnected' | 'error';
     accountKey: string;
     created?: number;
     updated?: number;
     error?: string;
-  }> | null = null;
-  let mt5SyncJournalId: string | null = null;
-  let mt5Syncing = false;
+  }>>();
 
   async function syncActiveAccountFromMt5(
     mt5Status: Mt5Status | null,
-    opts?: { force?: boolean },
+    _opts?: { force?: boolean },
   ) {
     const accountKey = deriveMt5AccountKey(mt5Status);
     if (!mt5Status?.connected || !accountKey) {
@@ -3171,13 +3238,14 @@ export function createJournalStore(): JournalStore {
     }
 
     const targetJid = activeJournalId;
-    if (mt5SyncPromise && mt5SyncJournalId === targetJid && !opts?.force) {
-      return mt5SyncPromise;
+    const binding = ensureBucket(targetJid).settings.mt5_binding;
+    if (!binding || binding.path !== mt5Status.journal_terminal || binding.account_key !== accountKey) {
+      return { status: 'error' as const, accountKey, error: 'Use the locked MT5 terminal and account.' };
     }
+    const pending = syncs.get(targetJid);
+    if (pending) return pending;
 
     const run = async () => {
-      mt5Syncing = true;
-      mt5SyncJournalId = targetJid;
       emit('settings');
       try {
         const bucket = ensureBucket(targetJid);
@@ -3213,7 +3281,7 @@ export function createJournalStore(): JournalStore {
           cfg.account_balance !== nextBalance ||
           cfg.account_equity !== nextEquity;
 
-        if (metadataChanged) {
+        if (metadataChanged && typeof cfg?.start_date_ms !== "number") {
           await saveAccountConfig(
             accountKey,
             {
@@ -3238,55 +3306,70 @@ export function createJournalStore(): JournalStore {
         const fromMs = activeCfg.start_date_ms;
         const toMs = Date.now() + 60_000;
 
-        const hist = await api.getTradeHistory('*', fromMs, toMs, true);
+        const hist = await api.getTradeHistory('*', fromMs, toMs, true, undefined, mt5Status.journal_terminal);
+        const readAt = Date.now();
         if (deriveMt5AccountKey({ ...hist, connected: true }) !== accountKey) {
           throw new Error('MT5 account changed during sync. Refresh and try again.');
-        }
-        if (hist.symbol_specs) {
-          setBrokerSymbolSpecs(hist.symbol_specs);
         }
         const ops = [...(hist.balance_operations ?? [])].sort(
           (a, b) => a.time_ms - b.time_ms || a.deal_ticket - b.deal_ticket,
         );
-        bucket.cashflowsByAccount = {
-          ...bucket.cashflowsByAccount,
-          [accountKey]: ops,
-        };
-        persist();
-        broadcastMutation('cashflows-updated');
-
         const candidates = mapMt5HistoryToCandidates(
           hist.closed_trades ?? [],
           hist.open_positions ?? [],
+          hist.symbol_specs,
         );
         const payloads = candidates.map((c) =>
           candidateToJournalPayload(c, {
             accountKey,
             accountCurrency: hist.account_currency || activeCfg.account_currency || 'USD',
             isAutoSync: true,
+            pipOverrides: bucket.settings.pip_overrides,
           }),
         );
 
+        if (bucket.settings.accounts[accountKey]?.start_date_ms !== fromMs) {
+          throw Error('Journal start changed during sync. Sync again.');
+        }
+        if(buckets.get(targetJid)!==bucket)throw Error('Journal changed. Sync again.');
+        const beforeSync=bucket.entries;
         const synced = await api.syncMt5Journal({
+          terminal_path: binding.path,
           account_key: accountKey,
           journal_id: targetJid,
           trades: payloads,
           prune_stale_open: true,
         });
 
+        if(bucket.entries!==beforeSync || buckets.get(targetJid)!==bucket || bucket.settings.accounts[accountKey]?.start_date_ms!==fromMs){
+          throw Error('Journal changed during sync. Sync again.');
+        }
+        const previousOps=bucket.cashflowsByAccount[accountKey] ?? emptyOps;
+        if(previousOps.length!==ops.length || JSON.stringify(previousOps)!==JSON.stringify(ops)){
+          bucket.cashflowsByAccount = {...bucket.cashflowsByAccount, [accountKey]:ops};
+        }
         mergeServerEntries(targetJid, bucket, synced.entries);
+        captureEquity(targetJid, accountKey, hist.account_equity, readAt);
+        // Keep only a compact, per-journal reference to the last successful broker read.
+        try {
+          const deals = payloads.filter(p => p.status !== 'open').map(p => [p.source_trade_id, p.pnl]);
+          localStorage.setItem('rawcharting.journal.audit.' + targetJid, JSON.stringify({
+            accountKey, fromMs, toMs, deals, at: Date.now(),
+          }));
+        } catch { /* Sync still works if browser storage is full. */ }
 
         await saveAccountConfig(
           accountKey,
           {
+            broker_name: nextBroker, account_login: nextLogin, server: nextServer,
             account_balance:
-              hist.account_balance !== undefined ? hist.account_balance : activeCfg.account_balance,
+              hist.account_balance !== undefined ? hist.account_balance : nextBalance,
             account_equity:
-              hist.account_equity !== undefined ? hist.account_equity : activeCfg.account_equity,
-            account_currency: hist.account_currency || activeCfg.account_currency,
+              hist.account_equity !== undefined ? hist.account_equity : nextEquity,
+            account_currency: hist.account_currency || nextCurrency,
             broker_offset_ms:
               hist.server_offset_ms ?? mt5Status.server_offset_ms ?? activeCfg.broker_offset_ms ?? null,
-            last_synced_at: Date.now(),
+            last_synced_at: readAt,
           },
           true,
           targetJid,
@@ -3309,17 +3392,13 @@ export function createJournalStore(): JournalStore {
           error: err?.message || 'Failed to sync MT5 account trades',
         };
       } finally {
-        if (mt5SyncJournalId === targetJid) {
-          mt5Syncing = false;
-          mt5SyncPromise = null;
-          mt5SyncJournalId = null;
-        }
+        syncs.delete(targetJid);
         emit('settings');
       }
     };
 
-    const p = run();
-    mt5SyncPromise = p;
+    const p = Promise.resolve().then(run);
+    syncs.set(targetJid,p);
     return p;
   }
 
@@ -3331,6 +3410,13 @@ export function createJournalStore(): JournalStore {
     const now = Date.now();
     const localId = payload.id || generateJournalId();
     const existing = bucket.entries.find((e) => e.id === localId);
+    if (payload.source === 'mt5' && !existing &&
+        (!bucket.settings.mt5_binding || payload.account_key !== bucket.settings.mt5_binding.account_key)) {
+      throw new Error('This trade does not belong to the locked account.');
+    }
+    if (!payload.pip_manual) {
+      payload = { ...payload, pips: pipValues(payload, bucket.settings.pip_overrides).pips, pip_manual: false };
+    }
     const localRecord = normalizeJournalEntry({
       ...payload,
       id: localId,
@@ -3348,12 +3434,12 @@ export function createJournalStore(): JournalStore {
     }
     bucket.entries = sortJournalEntries(bucket.entries);
     syncBookEntryCount(targetJid);
-    persist();
+    const mirrored=persist();
 
     let saved = localRecord;
     try {
       const serverEntry = await api.saveJournalEntry(
-        { ...payload, id: localId, journal_id: targetJid },
+        { ...payload, id: localId, journal_id: targetJid, terminal_path: bucket.settings.mt5_binding?.path },
         keepalive,
       );
       saved = normalizeJournalEntry(serverEntry);
@@ -3368,7 +3454,8 @@ export function createJournalStore(): JournalStore {
     bucket.entries[idx] = saved;
     bucket.entries = sortJournalEntries(bucket.entries);
     syncBookEntryCount(targetJid);
-    persist();
+    if (saved !== localRecord) persist();
+    else if (!mirrored) throw Error('Could not save to the server or browser storage. Keep this journal open and retry.');
     if (targetJid === activeJournalId) {
       emit('save');
     }
@@ -3393,8 +3480,8 @@ export function createJournalStore(): JournalStore {
     } catch (err: any) {
       if (err?.status === 404) deletedIds.delete(id);
     }
-    if (bucket.activeEntryId === id) {
-      bucket.activeEntryId = bucket.entries[0]?.id ?? null;
+    if (selectedEntry(targetJid) === id) {
+      rememberEntry(targetJid, bucket.entries[0]?.id ?? null);
     }
     syncBookEntryCount(targetJid);
     persist();
@@ -3428,10 +3515,11 @@ export function createJournalStore(): JournalStore {
           continue;
         }
         try {
-          const synced = await api.saveJournalEntry({ ...local, journal_id: targetJid });
+          const synced = await api.saveJournalEntry({ ...local, journal_id: targetJid, terminal_path: bucket.settings.mt5_binding?.path });
           const idx = bucket.entries.indexOf(local);
           if (idx >= 0) {
             bucket.entries[idx] = normalizeJournalEntry(synced);
+            preview=undefined;
             dirtyIds.delete(dirtyId);
           }
         } catch {
@@ -3439,8 +3527,11 @@ export function createJournalStore(): JournalStore {
         }
       }
 
+      const before=bucket.entries;
       const res = await api.getJournalEntries(targetJid);
+      if (buckets.get(targetJid)!==bucket || bucket.entries!==before) return;
       mergeServerEntries(targetJid, bucket, res.entries);
+      persist();
       if (targetJid === activeJournalId) {
         emit('sync');
       }
@@ -3460,28 +3551,56 @@ export function createJournalStore(): JournalStore {
     createJournal,
     renameJournal,
     deleteJournal,
-    getEntries: () => ensureBucket(activeJournalId).entries,
-    getEntry: (id: string) => ensureBucket(activeJournalId).entries.find((e) => e.id === id) ?? null,
-    getBalanceOps: (accountKey?: string) => {
+    getEntries,
+    getEntry: (id: string) => { getEntries(); return preview!.index.get(id) ?? null; },
+    restoreCashflows: (jid, accountKey, ops) => {
+      ensureBucket(jid).cashflowsByAccount[accountKey] = ops;
+      persist();
+      broadcastMutation('cashflows-updated');
+    },
+    getBalanceOps: (accountKey: string) => {
       const map = ensureBucket(activeJournalId).cashflowsByAccount;
-      if (accountKey) {
-        return map[accountKey] ?? [];
-      }
-      return Object.values(map)
-        .flat()
-        .sort((a, b) => a.time_ms - b.time_ms || a.deal_ticket - b.deal_ticket);
+      return map[accountKey] ?? emptyOps;
     },
     getUiPrefs: () => ({
-      activeEntryId: ensureBucket(activeJournalId).activeEntryId,
+      activeEntryId: selectedEntry(activeJournalId),
       listOpen,
       detailsOpen,
     }),
     setUiPrefs: (patch) => {
-      const bucket = ensureBucket(activeJournalId);
-      if (patch.activeEntryId !== undefined) bucket.activeEntryId = patch.activeEntryId;
+      if (patch.activeEntryId !== undefined && patch.activeEntryId !== selectedEntry(activeJournalId)) {
+        rememberEntry(activeJournalId, patch.activeEntryId);
+      }
+      if ((patch.listOpen === undefined || patch.listOpen === listOpen) &&
+          (patch.detailsOpen === undefined || patch.detailsOpen === detailsOpen)) return;
       if (patch.listOpen !== undefined) listOpen = patch.listOpen;
       if (patch.detailsOpen !== undefined) detailsOpen = patch.detailsOpen;
       persist();
+    },
+    recalculatePips: async (overrides, visible) => {
+      const jid = activeJournalId;
+      const bucket = ensureBucket(jid);
+      const sizes = Object.fromEntries(bucket.entries.filter(e => e.symbol).map(e =>
+        [e.symbol, pipRule(e.symbol, overrides, e.pip_rule)?.size ?? null]));
+      const result = await api.recalculatePips(jid, sizes, overrides, visible);
+      const target = ensureBucket(jid);
+      target.settings = result.settings;
+      preview=undefined;
+      for (const e of target.entries) {
+        if (!e.pip_manual) e.pips = pipValues(e, overrides).pips;
+        calculated.delete(e);
+      }
+      persist();
+      if (jid === activeJournalId) emit('settings');
+      broadcastMutation('settings-updated');
+      return result.updated;
+    },
+    bindTerminal: async (jid, path, accountKey) => {
+      const settings = await api.bindJournalTerminal(jid, path, accountKey);
+      ensureBucket(jid).settings = settings;
+      persist();
+      if (jid === activeJournalId) emit('settings');
+      broadcastMutation('settings-updated');
     },
     getSettings: () => ensureBucket(activeJournalId).settings,
     getAccountConfig: (accountKey: string) =>
@@ -3491,7 +3610,7 @@ export function createJournalStore(): JournalStore {
       saveAccountConfig(accountKey, patch, setAsLast, activeJournalId),
     saveFieldSettings: (patch) => saveFieldSettings(patch, activeJournalId),
     syncActiveAccountFromMt5,
-    isMt5Syncing: () => mt5Syncing,
+    isMt5Syncing: () => syncs.has(activeJournalId),
     saveEntry,
     deleteEntry,
     syncFromServer: (jid?: string) => syncFromServer(jid || activeJournalId),

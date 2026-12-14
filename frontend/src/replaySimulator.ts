@@ -15,6 +15,9 @@ import {
 } from './replayBrokerSpecs';
 
 export type OrderSide = 'BUY' | 'SELL';
+export type ExitPlan = {trail?:number|null; targets:[number,number][]};
+export type SimPending = {id:number; symbol:string; kind:string; price:number; lots:number;
+  sl?:number; tp?:number; limit?:number; expires?:number};
 export type TradeCloseReason = 'Manual' | 'SL' | 'TP' | 'SO';
 
 export interface ReplaySimConfig {
@@ -29,6 +32,7 @@ export interface ReplaySimConfig {
 }
 
 export interface ReplayPosition {
+  plan?: ExitPlan;
   id: number;
   symbol: string;
   cleanSymbol: string;
@@ -102,6 +106,7 @@ export interface ReplaySimEvent {
 }
 
 interface PersistedReplaySimState {
+  pending?: SimPending[];
   config: ReplaySimConfig;
   balance: number;
   nextId: number;
@@ -207,6 +212,7 @@ export class ReplayAccountSimulator {
   private balance: number;
   private nextId = 1001;
   private openPositions: ReplayPosition[] = [];
+  private pending: SimPending[] = [];
   private closedTrades: ReplayClosedTrade[] = [];
   private lastBidBySymbol = new Map<string, number>();
   private lastTimeBySymbol = new Map<string, number>();
@@ -219,6 +225,7 @@ export class ReplayAccountSimulator {
     this.balance = loaded.balance;
     this.nextId = loaded.nextId;
     this.openPositions = loaded.openPositions;
+    this.pending = loaded.pending ?? [];
     this.closedTrades = loaded.closedTrades;
   }
 
@@ -232,7 +239,8 @@ export class ReplayAccountSimulator {
         const nextId = Math.max(1001, Math.round(finiteOr(parsed?.nextId, 1001)));
         const openPositions = Array.isArray(parsed?.openPositions) ? parsed.openPositions : [];
         const closedTrades = Array.isArray(parsed?.closedTrades) ? parsed.closedTrades : [];
-        return { config, balance, nextId, openPositions, closedTrades };
+        return { config, balance, nextId, openPositions, closedTrades,
+          pending:Array.isArray(parsed.pending) ? parsed.pending : [] };
       }
     } catch {
       // ignore corrupted storage
@@ -259,6 +267,7 @@ export class ReplayAccountSimulator {
         balance: this.balance,
         nextId: this.nextId,
         openPositions: this.openPositions,
+        pending: this.pending,
         closedTrades: this.closedTrades.slice(0, 250),
       };
       localStorage.setItem(this.storageKey, JSON.stringify(payload));
@@ -383,19 +392,10 @@ export class ReplayAccountSimulator {
     return { spec, bid: cleanBid, ask, spreadPrice };
   }
 
-  getSnapshot(): ReplayAccountSnapshot {
-    let floatingGrossUsd = 0;
-    let floatingSwapUsd = 0;
-    let usedMargin = 0;
-    let openCommission = 0;
+  // Closed history changes only on close/reset. Reuse a read-only snapshot across price ticks.
+  private closedSummary?: ReturnType<ReplayAccountSimulator['summarizeClosedTrades']>;
 
-    for (const p of this.openPositions) {
-      floatingGrossUsd += p.floatingGrossUsd;
-      floatingSwapUsd += p.swapUsd;
-      usedMargin += p.marginUsd;
-      openCommission += p.commissionUsd;
-    }
-
+  private summarizeClosedTrades() {
     let realizedNetUsd = 0;
     let closedCommission = 0;
     let closedSwap = 0;
@@ -410,6 +410,25 @@ export class ReplayAccountSimulator {
       else if (t.netPnlUsd < 0) lossCount += 1;
     }
 
+    const trades = Object.freeze(this.closedTrades.map(t => Object.freeze({...t})));
+    return {realizedNetUsd, closedCommission, closedSwap, winCount, lossCount, trades};
+  }
+
+  getSnapshot(): ReplayAccountSnapshot {
+    let floatingGrossUsd = 0;
+    let floatingSwapUsd = 0;
+    let usedMargin = 0;
+    let openCommission = 0;
+
+    for (const p of this.openPositions) {
+      floatingGrossUsd += p.floatingGrossUsd;
+      floatingSwapUsd += p.swapUsd;
+      usedMargin += p.marginUsd;
+      openCommission += p.commissionUsd;
+    }
+
+    const {realizedNetUsd, closedCommission, closedSwap, winCount, lossCount, trades} =
+      this.closedSummary ??= this.summarizeClosedTrades();
     const totalClosed = winCount + lossCount;
     const floatingNetUsd = roundCents(floatingGrossUsd + floatingSwapUsd - openCommission);
     const equity = roundCents(this.balance + floatingGrossUsd + floatingSwapUsd);
@@ -435,7 +454,7 @@ export class ReplayAccountSimulator {
       lossCount,
       winRatePct: totalClosed > 0 ? Math.round((winCount / totalClosed) * 1000) / 10 : null,
       openPositions: this.openPositions.map((p) => ({ ...p })),
-      closedTrades: this.closedTrades.map((t) => ({ ...t })),
+      closedTrades: trades,
     };
   }
 
@@ -489,12 +508,59 @@ export class ReplayAccountSimulator {
     };
     this.balance = this.config.initialBalance;
     this.openPositions = [];
+    this.pending = [];
+    this.closedSummary = undefined;
     this.closedTrades = [];
     this.nextId = 1001;
     this.notify({
       kind: 'reset',
       message: `Account reset to $${this.balance.toFixed(2)} (defaults restored)`,
     });
+  }
+
+  pendingOrders() { return this.pending.map(p=>({...p})); }
+
+  cancelPending(id:number) {
+    const i=this.pending.findIndex(o=>o.id===id);
+    if(i<0) throw Error('Pending order no longer exists.');
+    this.pending.splice(i,1);
+    this.notify();
+  }
+
+  savePending(order:SimPending, bid:number, ask:number) {
+    const buy=order.kind.startsWith('BUY'), stop=order.kind.includes('STOP');
+    const ref=buy?ask:bid;
+    if (!(order.price>0) || (buy===stop ? order.price<=ref : order.price>=ref))
+      throw Error('Check entry against the current ' + (buy?'Ask':'Bid') + ' of ' + ref);
+    if(order.expires && order.expires*1000<=Date.now()) throw Error('Choose a future expiration.');
+    if(order.kind.endsWith('STOP_LIMIT') && (!order.limit || (buy?order.limit>order.price:order.limit<order.price)))
+      throw Error('Check the stop-limit price.');
+    const entry=order.limit ?? order.price;
+    if((order.sl && (buy?order.sl>=entry:order.sl<=entry)) || (order.tp && (buy?order.tp<=entry:order.tp>=entry)))
+      throw Error('Check SL and TP against the entry.');
+    if(order.id) {
+      const i=this.pending.findIndex(o=>o.id===order.id);
+      if(i<0) throw Error('Pending order no longer exists.');
+      this.pending[i]={...order};
+    } else this.pending.push({...order,id:this.nextId++});
+    this.notify();
+  }
+
+  setPlan(id:number, plan:ExitPlan) {
+    const p=this.openPositions.find(p=>p.id===id);
+    if(!p) throw Error('Position no longer exists.');
+    let left=p.lots, last=p.openPrice;
+    const sign=p.side==='BUY'?1:-1;
+    if(plan.trail!=null && !(plan.trail>0)) throw Error('Use a positive trail distance.');
+    for(const [price,lots] of plan.targets) {
+      if(!(price>0 && (price-last)*sign>0 && (price-p.currentPrice)*sign>0) ||
+          (p.tp && (p.tp-price)*sign<=0)) throw Error('Enter targets in profit order before the final TP.');
+      if(!(lots>0 && lots<=left && roundCents(lots)===lots)) throw Error('Check target lots.');
+      left=roundCents(left-lots);
+      last=price;
+    }
+    p.plan=plan.trail || plan.targets.length ? structuredClone(plan) : undefined;
+    this.notify();
   }
 
   placeMarketOrder(params: {
@@ -653,6 +719,7 @@ export class ReplayAccountSimulator {
   closePosition(
     id: number,
     options?: {
+      lots?: number;
       reason?: TradeCloseReason;
       exitPrice?: number;
       closeTime?: number;
@@ -663,7 +730,20 @@ export class ReplayAccountSimulator {
   ): ReplayClosedTrade | null {
     const idx = this.openPositions.findIndex((p) => p.id === id);
     if (idx < 0) return null;
-    const pos = this.openPositions[idx];
+    const original = this.openPositions[idx];
+    const lots = options?.lots ?? original.lots;
+    if (!(lots>0 && lots<=original.lots && roundCents(lots)===lots)) return null;
+    const partial = lots < original.lots;
+    const pos = partial ? {...original, lots, id:this.nextId++} : original;
+    if (partial) {
+      const fraction = lots/original.lots;
+      for (const key of ['commissionUsd','swapUsd','marginUsd','floatingGrossUsd','netPnlUsd'] as const) {
+        pos[key]=roundCents(original[key]*fraction);
+        original[key]=roundCents(original[key]-pos[key]);
+      }
+      original.lots=roundCents(original.lots-lots);
+      if (options?.reason !== 'TP') original.plan=undefined;
+    }
     const spec = resolveInstrumentSpec(pos.symbol, pos.digits);
     const lookup: QuoteRateLookup = options?.lookupRate ?? (() => null);
 
@@ -691,7 +771,7 @@ export class ReplayAccountSimulator {
 
     // Commission was already subtracted from balance at open; settle gross + swap now.
     this.balance = roundCents(this.balance + grossPnlUsd + swapUsd);
-    this.openPositions.splice(idx, 1);
+    if (!partial) this.openPositions.splice(idx, 1);
 
     const closed: ReplayClosedTrade = {
       id: pos.id,
@@ -712,7 +792,8 @@ export class ReplayAccountSimulator {
       netPnlUsd,
       reason: options?.reason ?? 'Manual',
     };
-    this.closedTrades.unshift(closed);
+    this.closedSummary = undefined;
+    this.closedTrades.unshift({...closed});
     if (this.closedTrades.length > 250) {
       this.closedTrades.length = 250;
     }
@@ -753,6 +834,38 @@ export class ReplayAccountSimulator {
     const cleanSym = normalizeBrokerSymbol(params.symbol);
     this.lastBidBySymbol.set(cleanSym, bar.close);
     this.lastTimeBySymbol.set(cleanSym, bar.time);
+
+    if (params.isLiveStream && params.skipGapCheck && bar.close>0) {
+      const {bid,ask,spec}=this.getQuotes(params.symbol,bar.close,params.digits,params.askOverride);
+      for (const o of [...this.pending]) {
+        if(o.expires && o.expires*1000<=Date.now()) {this.cancelPending(o.id);continue;}
+        if(normalizeBrokerSymbol(o.symbol)!==cleanSym) continue;
+        const buy=o.kind.startsWith('BUY'), sign=buy?1:-1;
+        const mark=buy?ask:bid;
+        if(o.kind.includes('STOP')) {
+          if((mark-o.price)*sign<0) continue;
+          if(o.limit) {
+            o.kind=buy?'BUY_LIMIT':'SELL_LIMIT';
+            o.price=o.limit; o.limit=undefined;
+            this.notify();
+          }
+        }
+        if(o.kind.endsWith('LIMIT') && (mark-o.price)*sign>0) continue;
+        this.pending=this.pending.filter(x=>x!==o);
+        const fill=this.placeMarketOrder({side:buy?'BUY':'SELL', lots:o.lots, sl:o.sl,tp:o.tp,
+          symbol:o.symbol,digits:spec.digits,bid,askOverride:ask,marketTime:bar.time,lookupRate:params.lookupRate});
+        if(!fill.ok) this.notify({kind:'modified',message:'Pending order rejected · '+fill.error});
+      }
+      for(const p of [...this.openPositions]) {
+        if(!p.plan || p.cleanSymbol!==cleanSym) continue;
+        const sign=p.side==='BUY'?1:-1, mark=sign===1?bid:ask;
+        const {targets}=p.plan;
+        while(targets.length && (mark-targets[0][0])*sign>=0) {
+          const [,lots]=targets.shift()!;
+          this.closePosition(p.id,{lots,reason:'TP',currentBid:bid,askOverride:ask,closeTime:bar.time,lookupRate:params.lookupRate});
+        }
+      }
+    }
 
     if (this.openPositions.length === 0) {
       return [];
@@ -874,6 +987,15 @@ export class ReplayAccountSimulator {
       // 3) Revalue floating P&L & margin
       const markPrice = pos.side === 'BUY' ? bar.close : roundToDigits(bar.close + spread, spec.digits);
       pos.currentPrice = markPrice;
+      // Move the stop only after checking the prior price path against the old stop.
+      const trail=pos.plan?.trail;
+      if (trail && params.isLiveStream && params.skipGapCheck) {
+        const sign=pos.side==='BUY'?1:-1;
+        if ((markPrice-pos.openPrice)*sign>=trail) {
+          const stop=roundToDigits(markPrice-trail*sign,pos.digits);
+          if ((!pos.sl || (stop-pos.sl)*sign>0) && (markPrice-stop)*sign>0) pos.sl=stop;
+        }
+      }
       pos.floatingGrossUsd = roundCents(
         computeGrossPnlUsd(pos.side, pos.lots, pos.openPrice, markPrice, spec, bar.close, params.lookupRate),
       );

@@ -1,0 +1,68 @@
+<div id="trade-accounts" class="desk" popover>
+  <button id="desk-demo">Demo Trading<small>Local simulator</small></button>
+  <div id="desk-broker"></div>
+  <button id="desk-current" hidden></button>
+</div>
+<section id="trade-desk" class="desk" hidden aria-label="MT5 trading">
+  <header>
+    <span id="desk-grip" class="rp-drag-handle" title="Drag to move · Double-click to reset position" aria-label="Move trading bar">
+      <svg width="10" height="16" viewBox="0 0 10 16" aria-hidden="true" stroke="currentColor" stroke-linecap="round" stroke-width="2.5" stroke-dasharray="0 5"><path d="M2.5 3v11M7.5 3v11"/></svg>
+    </span>
+    <strong id="desk-name"></strong>
+    <span id="desk-money"></span>
+    <nav>
+      <button data-tab="ticket">Order</button><button data-tab="positions">Positions</button>
+      <button data-tab="orders">Pending</button>
+    </nav>
+    <button id="desk-refresh" title="Refresh selected tab" aria-label="Refresh selected tab">↻</button>
+    <button id="desk-hide" aria-label="Hide trading panel">✕</button>
+  </header>
+  <form id="desk-ticket">
+    <strong id="desk-quote"></strong>
+    <select id="desk-kind" aria-label="Order type" required>
+      <option value="">Order type</option>
+      <optgroup label="Market"><option value="BUY">Market buy</option><option value="SELL">Market sell</option></optgroup>
+      <optgroup label="Pending · 24h default">
+        <option value="BUY_LIMIT">Buy limit</option><option value="SELL_LIMIT">Sell limit</option>
+        <option value="BUY_STOP">Buy stop</option><option value="SELL_STOP">Sell stop</option>
+        <option value="BUY_STOP_LIMIT">Buy stop limit</option><option value="SELL_STOP_LIMIT">Sell stop limit</option>
+      </optgroup>
+    </select>
+    <label>Lots<input id="desk-volume" type="number" step="any" min="0" required></label>
+    <label hidden>Entry<input id="desk-price" type="number" step="any" min="0" required disabled></label>
+    <label hidden>Limit<input id="desk-limit" type="number" step="any" min="0" required disabled></label>
+    <label hidden title="Local time. Leave blank for good till cancelled.">Expiry<input id="desk-expiry" type="datetime-local" disabled></label>
+    <label title="Stop loss (optional)">SL<input id="desk-sl" aria-label="Stop loss" type="number" step="any" min="0" placeholder="—"></label>
+    <label title="Take profit (optional)">TP<input id="desk-tp" aria-label="Take profit" type="number" step="any" min="0" placeholder="—"></label>
+    <button id="desk-review" class="desk-primary">Place</button>
+  </form>
+  <div id="desk-history" hidden>
+    <select id="desk-period" aria-label="History range">
+      <option value="today">Today</option><option value="yesterday">Yesterday</option>
+      <option value="7">Last 7 days</option>
+      <option value="custom">Custom dates</option>
+    </select>
+    <form id="desk-custom" hidden><input type="date" id="desk-from" aria-label="Start date" required>
+      <input type="date" id="desk-to" aria-label="End date" required><button>Load</button></form>
+    <div id="desk-range"></div>
+  </div>
+  <div id="desk-list" data-no-drag hidden>
+    <div class="desk-scroll"><table><thead></thead><tbody></tbody></table></div>
+    <footer><button id="desk-prev">Newer</button><span id="desk-page"></span><button id="desk-next">Older</button></footer>
+  </div>
+  <div id="desk-result" role="status"></div>
+  <small id="desk-notices"></small>
+</section>
+<dialog id="desk-manage" class="desk" aria-labelledby="dm-title">
+  <form>
+    <header><strong id="dm-title"></strong><button type="button" id="dm-dismiss" aria-label="Close management">✕</button></header>
+    <div id="dm-fields"></div>
+    <small id="dm-note"></small>
+    <footer><button id="dm-apply" class="desk-primary">Review changes</button></footer>
+  </form>
+</dialog>
+<dialog id="desk-confirm" class="desk" aria-labelledby="desk-heading">
+  <strong id="desk-heading">Confirm MT5 order</strong>
+  <div id="desk-summary"></div>
+  <footer><button id="desk-back" autofocus>Back</button><button id="desk-send" class="desk-primary">Send to MT5</button></footer>
+</dialog>

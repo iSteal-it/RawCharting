@@ -1,0 +1,29 @@
+.dashboard-hidden { display: none !important; }
+.jp-analytics-grid.dashboard-single, .jp-analytics-top.dashboard-single {
+  grid-template-columns: minmax(0, 1fr);
+}
+.jp-analytics-cards:has(.dashboard-hidden:not([data-insight])) {
+  grid-template-columns: repeat(auto-fit, minmax(min(185px, 100%), 1fr));
+}
+.jp-card[data-dashboard], .jp-stat-card[data-stat] { position: relative; }
+.jp-card[data-dashboard] > :is(header, .jp-card-hdr) { padding-right: 18px; }
+.dashboard-remove {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: var(--bg-panel);
+  color: var(--text-secondary);
+  font: 17px/1 var(--font-sans);
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+}
+:is([data-dashboard], [data-stat]):hover > .dashboard-remove,
+.dashboard-remove:focus-visible { opacity: 1; pointer-events: auto; }
+.dashboard-remove:hover { color: var(--text-primary); background: var(--bg-hover); }
+.bd-options label:has(:disabled) { opacity: .55; cursor: default; }

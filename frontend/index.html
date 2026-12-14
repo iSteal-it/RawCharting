@@ -85,6 +85,16 @@
             <span class="nav-label">Watchlist</span>
           </button>
 
+          <button id="rail-alerts-btn" type="button" class="right-rail-btn" data-panel="alerts"
+            data-tooltip="Price alerts" title="Price alerts" aria-label="Price alerts" aria-pressed="false">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 9a6 6 0 1 0-12 0c0 5-2.5 6-2.5 8h17C20.5 15 18 14 18 9ZM10 20a2.3 2.3 0 0 0 4 0M12 2v1"/></svg>
+            <span id="pa-count" class="rail-badge hidden"></span>
+            <span class="nav-label">Alerts</span>
+          </button>
+          <button id="rail-calendar-btn" class="right-rail-btn" data-panel="calendar" title="Economic calendar" aria-label="Economic calendar" aria-pressed="false">
+            <svg width="18" height="18" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18M7 14h2m3 0h1m3 0h1M7 17h2m3 0h1"/></svg>
+            <span class="nav-label">Calendar</span>
+          </button>
           <button
             id="rail-news-btn"
             type="button"
@@ -165,6 +175,7 @@
             <div class="bottombar-left">
               <div id="tz-quick-group" class="tz-quick-group" role="group" aria-label="Quick Timezones"></div>
               <span class="bottombar-sep" aria-hidden="true"></span>
+              <div id="trade-split">
               <button
                 id="live-demo-toggle-btn"
                 class="tz-quick-chip live-demo-toggle-btn"
@@ -175,6 +186,10 @@
                 <span class="live-demo-dot" aria-hidden="true"></span>
                 <span id="live-demo-toggle-label">Demo Trading</span>
               </button>
+              <button id="trade-accounts-btn" class="tz-quick-chip" type="button" aria-label="Choose trading account" title="Choose trading account" popovertarget="trade-accounts">
+                <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
+              </button>
+              </div>
             </div>
             <div class="bottombar-right">
               <button
@@ -256,7 +271,10 @@
             <svg id="drawings-eye-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12Q12-4 22 12 12 28 2 12Z M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0"/><path d="M3 3l18 18"/></svg>
           </button>
 
-          <button id="clear-drawings-btn" class="tb-btn icon-only" title="Delete All Drawings &amp; Chart Notes for Current Symbol" aria-label="Delete All Drawings and Chart Notes for Current Symbol">
+          <button id="clear-drawings-only-btn" type="button" class="tb-btn icon-only" title="Clear drawings on all open charts (keep chart notes)" aria-label="Clear drawings on all open charts (keep chart notes)">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 8l1 12q0 1 1 1h10q1 0 1-1l1-12M10 10v7m4-7v7"/><path d="M3 5h18M9 5V3h6v2"/></svg>
+          </button>
+          <button id="clear-drawings-btn" class="tb-btn icon-only" title="Clear drawings on all open charts and main chart notes" aria-label="Clear drawings on all open charts and main chart notes">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 8l1 12q0 1 1 1h10q1 0 1-1l1-12M10 10v7m4-7v7"/><path d="M3 5h18M9 5V3h6v2"/></svg>
           </button>
         </div>
@@ -312,6 +330,9 @@
             <span id="trade-history-count" class="th-count hidden">0</span>
           </button>
 
+          <button id="chart-grid-btn" class="tb-btn icon-only" title="Chart layouts" aria-label="Chart layouts" popovertarget="chart-grid-options">
+            <svg width="18" height="18" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M12 3v18M3 12h18"/></svg>
+          </button>
           <button id="chart-settings-btn" class="tb-btn icon-only" title="Chart Settings (Background, Candles, Grid, Scales)">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <circle cx="12" cy="12" r="3"></circle>
@@ -475,7 +496,7 @@
                       max="100"
                       step="0.01"
                       value="0.10"
-                      aria-label="Order Lot Size"
+                      required aria-label="Order Lot Size"
                     />
                     <button id="rp-lot-inc-btn" class="rp-lot-step" type="button" aria-label="Increase lot size">+</button>
                   </div>
@@ -523,11 +544,11 @@
               <div class="rp-pop-grid">
                 <label class="rp-field">
                   <span>Balance (USD)</span>
-                  <input id="rp-cfg-balance" type="number" min="10" step="50" value="1000" />
+                  <input id="rp-cfg-balance" type="number" min="10" step="0.01" required value="1000" />
                 </label>
                 <label class="rp-field">
                   <span>Commission ($ / lot)</span>
-                  <input id="rp-cfg-commission" type="number" min="0" step="0.5" value="8" />
+                  <input id="rp-cfg-commission" type="number" min="0" step="0.01" required value="8" />
                 </label>
                 <label class="rp-field">
                   <span>Leverage</span>
@@ -541,15 +562,15 @@
                 </label>
                 <label class="rp-field">
                   <span>Spread (pts)</span>
-                  <input id="rp-cfg-spread" type="number" min="0" max="5000" step="1" value="10" />
+                  <input id="rp-cfg-spread" type="number" min="0" max="5000" step="1" required value="10" />
                 </label>
                 <label class="rp-field">
                   <span>Swap Long ($/lot/night)</span>
-                  <input id="rp-cfg-swap-long" type="number" step="0.25" value="-4.50" />
+                  <input id="rp-cfg-swap-long" type="number" step="0.01" required value="-4.50" />
                 </label>
                 <label class="rp-field">
                   <span>Swap Short ($/lot/night)</span>
-                  <input id="rp-cfg-swap-short" type="number" step="0.25" value="-1.50" />
+                  <input id="rp-cfg-swap-short" type="number" step="0.01" required value="-1.50" />
                 </label>
               </div>
               <div class="rp-pop-note">
@@ -672,7 +693,7 @@
                     max="100"
                     step="0.01"
                     value="0.10"
-                    aria-label="Order Lot Size"
+                    required aria-label="Order Lot Size"
                   />
                   <button id="ld-lot-inc-btn" class="rp-lot-step" type="button" aria-label="Increase lot size">+</button>
                 </div>
@@ -684,7 +705,8 @@
                   <span id="ld-sltp-dot" class="rp-preset-dot hidden" aria-hidden="true"></span>
                 </button>
 
-                <button id="ld-trades-btn" class="rp-btn rp-trades-btn" type="button" title="Open Positions, Trade History &amp; Account Statement">
+                <button id="ld-manage" class="rp-btn" type="button" title="Pending orders, partial closes and exits">Manage</button>
+                <button id="ld-trades-btn" class="rp-btn rp-trades-btn" type="button" title="Open Positions, Pending Orders, Trade History &amp; Account Statement">
                   <span>Trades</span>
                   <span id="ld-trades-count" class="rp-count-badge">0</span>
                 </button>
@@ -714,11 +736,11 @@
               <div class="rp-pop-grid">
                 <label class="rp-field">
                   <span>Balance (USD)</span>
-                  <input id="ld-cfg-balance" type="number" min="10" step="50" value="1000" />
+                  <input id="ld-cfg-balance" type="number" min="10" step="0.01" required value="1000" />
                 </label>
                 <label class="rp-field">
                   <span>Commission ($ / lot)</span>
-                  <input id="ld-cfg-commission" type="number" min="0" step="0.5" value="8" />
+                  <input id="ld-cfg-commission" type="number" min="0" step="0.01" required value="8" />
                 </label>
                 <label class="rp-field">
                   <span>Leverage</span>
@@ -732,15 +754,15 @@
                 </label>
                 <label class="rp-field">
                   <span>Spread (pts)</span>
-                  <input id="ld-cfg-spread" type="number" min="0" max="5000" step="1" value="10" />
+                  <input id="ld-cfg-spread" type="number" min="0" max="5000" step="1" required value="10" />
                 </label>
                 <label class="rp-field">
                   <span>Swap Long ($/lot/night)</span>
-                  <input id="ld-cfg-swap-long" type="number" step="0.25" value="-4.50" />
+                  <input id="ld-cfg-swap-long" type="number" step="0.01" required value="-4.50" />
                 </label>
                 <label class="rp-field">
                   <span>Swap Short ($/lot/night)</span>
-                  <input id="ld-cfg-swap-short" type="number" step="0.25" value="-1.50" />
+                  <input id="ld-cfg-swap-short" type="number" step="0.01" required value="-1.50" />
                 </label>
               </div>
               <div class="rp-pop-note">
@@ -820,6 +842,7 @@
               </div>
               <div class="rp-tabs">
                 <button id="ld-tab-open" class="rp-tab active" type="button">Open Positions (0)</button>
+                <button id="ld-tab-pending" class="rp-tab" type="button">Pending Orders (0)</button>
                 <button id="ld-tab-history" class="rp-tab" type="button">Trade History (0)</button>
               </div>
               <div id="ld-trades-list" class="rp-trades-list"></div>
@@ -1081,9 +1104,16 @@
                       <button id="journal-book-cancel-btn" type="button" class="notes-action-btn">Cancel</button>
                     </div>
                   </div>
+                  <label class="journal-terminal-picker">
+                    MT5
+                    <select id="journal-terminal" aria-label="Journal MT5 terminal" title="Choose the permanent MT5 terminal for this journal">
+                      <option value="">Choose terminal…</option>
+                    </select>
+                  </label>
                   <div class="journal-sync-top">
                     <span id="journal-account-badge" class="journal-account-badge" title="Active MT5 Account">No MT5 Account</span>
                     <div class="journal-sync-top-actions">
+                      <button type="button" id="journal-pip-settings" class="journal-sync-btn" title="Pip settings and historical recalculation">Pips</button>
                       <button id="journal-export-csv-btn" type="button" class="journal-sync-btn" title="Export all trade data for selected duration as CSV">CSV ↓</button>
                       <button id="journal-sync-btn" type="button" class="journal-sync-btn" title="Sync MT5 trades for this account &amp; date range">
                         <span class="journal-sync-spin" aria-hidden="true">↻</span>
@@ -1151,21 +1181,24 @@
                   <!-- Performance KPI Summary -->
                   <div id="journal-panel-stats-grid" class="journal-panel-kpis" aria-label="Performance Statistics"></div>
 
+                  <section data-dashboard="pips" id="journal-pip-performance" class="jp-card pip-performance" hidden></section>
+
                   <!-- Trader Performance Score -->
-                  <section id="journal-panel-score" class="jp-card journal-panel-card" aria-label="Trader Performance Score"></section>
+                  <section data-dashboard="score" id="journal-panel-score" class="jp-card journal-panel-card" aria-label="Trader Performance Score"></section>
 
                   <!-- Equity / Balance / TWR Curve -->
-                  <section class="jp-card journal-panel-card" aria-label="Equity Curve Chart">
+                  <section data-dashboard="equity" class="jp-card journal-panel-card" aria-label="Equity Curve Chart">
                     <div class="jp-card-hdr journal-panel-card-hdr">
                       <div>
                         <h3 id="journal-panel-equity-title" class="jp-card-title">Cumulative Net P&amp;L</h3>
                         <p id="journal-panel-equity-sub" class="jp-card-sub">Closed trades in chronological order</p>
                       </div>
                       <div class="journal-panel-equity-ctl">
-                        <div id="journal-panel-equity-modes" class="jp-scope-toggle" role="group" aria-label="Curve display mode">
-                          <button type="button" class="jp-scope-btn active" data-curve-mode="pnl">P&amp;L</button>
-                          <button type="button" class="jp-scope-btn" data-curve-mode="balance">Bal</button>
-                          <button type="button" class="jp-scope-btn" data-curve-mode="twr">TWR%</button>
+                        <div id="journal-panel-equity-modes" class="jp-curve-toggle" role="group" aria-label="Curve display mode">
+                          <button type="button" class="jp-curve-btn active" data-curve-mode="pnl">P&amp;L</button>
+                          <button type="button" class="jp-curve-btn" data-curve-mode="balance">Bal</button>
+                          <button type="button" class="jp-curve-btn" data-curve-mode="twr">TWR%</button>
+                          <button type="button" class="jp-curve-btn" data-curve-mode="floating">Floating equity</button>
                         </div>
                         <span id="journal-panel-equity-total" class="jp-equity-total">$0.00</span>
                       </div>
@@ -1174,7 +1207,7 @@
                   </section>
 
                   <!-- Daily Net P&L Bars -->
-                  <section class="jp-card journal-panel-card" aria-label="Daily Net PnL Chart">
+                  <section data-dashboard="daily" class="jp-card journal-panel-card" aria-label="Daily Net PnL Chart">
                     <div class="jp-card-hdr journal-panel-card-hdr">
                       <div>
                         <h3 class="jp-card-title">Daily Net P&amp;L</h3>
@@ -1185,7 +1218,7 @@
                   </section>
 
                   <!-- Trading Calendar -->
-                  <section class="jp-card journal-panel-card" aria-label="Trading Calendar">
+                  <section data-dashboard="calendar" class="jp-card journal-panel-card" aria-label="Trading Calendar">
                     <div class="jp-card-hdr journal-panel-card-hdr">
                       <div>
                         <h3 class="jp-card-title">Trading Calendar</h3>
@@ -1203,7 +1236,7 @@
                   </section>
 
                   <!-- Past 10 Latest Trades -->
-                  <section class="jp-card journal-panel-card" aria-label="Past 10 Latest Trades">
+                  <section data-dashboard="recent" class="jp-card journal-panel-card" aria-label="Past 10 Latest Trades">
                     <div class="jp-card-hdr journal-panel-card-hdr journal-panel-recent-hdr">
                       <div>
                         <h3 class="jp-card-title">Past 10 Latest Trades</h3>
@@ -1215,10 +1248,10 @@
                   </section>
 
                   <!-- Long vs Short -->
-                  <section id="journal-panel-longshort" class="jp-card journal-panel-card" aria-label="Long vs Short Performance"></section>
+                  <section data-dashboard="sides" id="journal-panel-longshort" class="jp-card journal-panel-card" aria-label="Long vs Short Performance"></section>
 
                   <!-- Hourly Performance -->
-                  <section class="jp-card journal-panel-card" aria-label="Performance by Hour">
+                  <section data-dashboard="hourly" class="jp-card journal-panel-card" aria-label="Performance by Hour">
                     <div class="jp-card-hdr journal-panel-card-hdr">
                       <div>
                         <h3 class="jp-card-title">Performance by Hour</h3>
@@ -1229,7 +1262,7 @@
                   </section>
 
                   <!-- Performance Breakdowns -->
-                  <div id="journal-panel-breakdowns" class="journal-panel-breakdowns" aria-label="Performance Breakdowns"></div>
+                  <div data-dashboard="breakdowns" id="journal-panel-breakdowns" class="journal-panel-breakdowns" aria-label="Performance Breakdowns"></div>
                 </div>
               </div>
 
@@ -1297,6 +1330,23 @@
         </aside>
 
         <!-- Collapsible News & Analysis Panel -->
+        <aside id="alerts-panel" class="news-panel hidden" aria-label="Price alerts">
+          <div class="news-header"><strong>Price alerts</strong>
+            <button id="pa-add" class="tb-btn primary">+ Create alert</button>
+            <button id="pa-close" class="ai-hdr-btn" aria-label="Close alerts">✕</button>
+          </div>
+          <div class="pa-tools pa-sound-row">
+            <label for="pa-sound">Alert sound</label>
+            <select id="pa-sound" title="Sound for all price alerts"></select>
+            <button id="pa-preview" type="button" class="tb-btn">Preview</button>
+          </div>
+          <div class="pa-tools"><input id="pa-search" placeholder="Filter by symbol" aria-label="Filter by symbol">
+            <button id="pa-delete" class="tb-btn">Delete all alerts</button></div>
+          <div id="pa-list"></div>
+          <div class="pa-tools"><button id="pa-prev" class="tb-btn">Previous</button><span id="pa-page"></span><button id="pa-next" class="tb-btn">Next</button></div>
+          <small class="pa-note">Uses live prices, even during replay. Keep this tab open for alerts.</small>
+        </aside>
+        <aside id="econ" class="news-panel hidden" aria-label="Economic calendar"></aside>
         <aside id="news-panel" class="news-panel hidden">
           <div class="news-header">
             <div class="news-title-wrap">
@@ -1353,91 +1403,8 @@
         </aside>
 
         <!-- Collapsible AI Panel -->
-        <aside id="ai-panel" class="ai-panel hidden">
-          <div class="ai-header">
-            <div class="ai-title-wrap">
-              <svg class="ai-sparkle" width="15" height="15" viewBox="0 0 24 24" fill="currentColor">
-                <path d="M12 2c.7 5.2 4.8 9.3 10 10-5.2.7-9.3 4.8-10 10-.7-5.2-4.8-9.3-10-10 5.2-.7 9.3-4.8 10-10Z"></path>
-              </svg>
-              <span class="ai-title">AI</span>
-            </div>
-            <div class="ai-header-actions">
-              <button id="ai-skills-btn" class="ai-hdr-btn" title="Manage Saved Skills">Skills</button>
-              <button id="ai-key-toggle-btn" class="ai-hdr-btn" title="Configure AI provider and API key">Settings</button>
-              <button id="ai-new-chat-btn" class="ai-hdr-btn" title="New Conversation"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16M12 4v16"/></svg></button>
-              <button id="ai-close-btn" class="ai-hdr-btn" title="Close AI Panel"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5l14 14M5 19 19 5"/></svg></button>
-            </div>
-          </div>
+<!-- assistantPanel -->
 
-          <button id="ai-connection" type="button" aria-controls="ai-key-box" aria-expanded="false">
-            <span id="ai-provider-name">AI provider</span>
-            <strong id="ai-current-model">Configure model</strong>
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
-          </button>
-          <form id="ai-key-box" class="ai-key-box hidden" autocomplete="off">
-            <label>Provider
-              <select id="ai-provider" class="ai-select">
-                <option value="google">Google</option>
-                <option value="openai">OpenAI</option>
-                <option value="anthropic">Anthropic</option>
-                <option value="custom">OpenAI-compatible</option>
-              </select>
-            </label>
-            <label class="hidden" id="ai-endpoint-row">Base URL or Chat Completions endpoint
-              <input id="ai-endpoint" type="url" list="ai-endpoints" placeholder="https://your-provider.example/v1" />
-              <datalist id="ai-endpoints"></datalist>
-            </label>
-            <label>Model ID
-              <input id="ai-model-input" list="ai-models" required placeholder="Exact model ID from your provider" />
-              <datalist id="ai-models"></datalist>
-            </label>
-            <label id="ai-thinking-row">Thinking level
-              <select id="ai-thinking-select" class="ai-select">
-                <option value="XHIGH">XHigh</option><option value="HIGH">High</option>
-                <option value="MEDIUM">Medium</option><option value="LOW">Low</option>
-              </select>
-            </label>
-            <label class="ai-tool-option"><input id="ai-tools" type="checkbox" checked /> Allow chart tools</label>
-            <label>API key
-              <input id="ai-key-input" type="password" autocomplete="new-password" placeholder="Paste API key" />
-            </label>
-            <div class="ai-key-top">
-              <span id="ai-key-status" class="ai-key-status" aria-live="polite"></span>
-              <button id="ai-key-clear-btn" type="button" class="ind-mini-btn danger hidden">Remove key</button>
-            </div>
-            <small>Keys are stored locally in plain text. Your provider receives chart context, enabled skills and attached images when you send a message.</small>
-            <div id="ai-settings-error" role="alert"></div>
-            <button id="ai-key-save-btn" class="tb-btn primary" type="submit">Save connection</button>
-          </form>
-
-          <div id="ai-skills-strip" class="ai-skills-strip"></div>
-
-          <div id="ai-messages" class="ai-messages"></div>
-
-          <div id="ai-snapshot-preview" class="ai-snapshot-preview hidden">
-            <img id="ai-snapshot-img" alt="Chart snapshot attachment" />
-            <span class="ai-snapshot-label">Chart snapshot attached</span>
-            <button id="ai-snapshot-remove-btn" class="wl-icon-btn" title="Remove snapshot">×</button>
-          </div>
-
-          <div class="ai-composer">
-            <div class="ai-composer-tools">
-              <div class="ai-composer-left">
-                <button id="ai-snapshot-btn" class="sm-btn" title="Capture live chart snapshot for visual analysis"><svg width="15" height="15" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 7h5l2-3h4l2 3h5v13H3zM16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0"/></svg> Snapshot</button>
-                <button id="ai-news-btn" class="sm-btn" title="Fetch &amp; analyze latest news/analysis and charts for the active pair"><svg width="15" height="15" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 4h16v16H4zM8 9h8m-8 4h8m-8 4h4"/></svg> News &amp; Analysis</button>
-              </div>
-              <span id="ai-busy-label" class="ai-busy-label hidden">Thinking...</span>
-            </div>
-            <div class="ai-input-row">
-              <textarea
-                id="ai-prompt-input"
-                rows="2"
-                placeholder="Ask AI about the chart or mention @skill…"
-              ></textarea>
-              <button id="ai-send-btn" class="tb-btn primary ai-send-btn">Send</button>
-            </div>
-          </div>
-        </aside>
 
 
 
@@ -1564,50 +1531,33 @@
     </div>
 
     <!-- AI Skills Modal -->
-    <div id="skills-modal" class="modal-backdrop hidden">
-      <div class="modal indicators-modal skills-modal">
-        <div class="modal-header">
-          <span>AI skills</span>
-          <button id="skill-import-btn" type="button" class="tb-btn">Import SKILL.md</button>
-          <input id="skill-file" type="file" accept=".md,text/markdown" hidden />
-          <button id="skills-modal-close" class="modal-close">✕</button>
-        </div>
-        <div class="ind-body">
-          <div class="ind-sidebar">
-            <div class="ind-sidebar-header">
-              <span>Saved Skills</span>
-              <button id="skill-new-btn" class="sm-btn">+ New</button>
-            </div>
-            <div id="skill-saved-list" class="ind-saved-list"></div>
-          </div>
-          <div class="ind-editor-pane">
-            <div class="ind-form-row">
-              <label for="skill-name-input">Skill Name</label>
-              <input id="skill-name-input" type="text" placeholder="e.g. SMC Liquidity Rules" />
-            </div>
-            <div class="ind-form-row">
-              <label for="skill-desc-input">Short Description (optional)</label>
-              <input id="skill-desc-input" type="text" placeholder="e.g. Checklist for HTF bias and SNR entry zones" />
-            </div>
-            <div class="ind-form-row flex-1">
-              <label for="skill-instructions-input">Markdown instructions</label>
-              <textarea
-                id="skill-instructions-input"
-                spellcheck="false"
-                placeholder="Describe rules, confirmation steps, drawing colors, risk/structure criteria..."
-              ></textarea>
-            </div>
-            <div id="skill-error-box" role="alert" class="ind-error-box hidden"></div>
-            <div class="ind-actions">
-              <span id="skill-feedback" role="status"></span>
-              <button id="skill-save-btn" class="tb-btn primary">Save &amp; Enable Skill</button>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-
+<!-- assistantSkills -->
     <!-- News Article & Attached Chart Reader Modal -->
+    <!-- tradingDesk -->
+    <section id="chart-grid-options" class="grid-options" popover>
+      <strong>Chart layout</strong>
+      <select aria-label="Chart count"><option value="1">Single chart</option><option value="2">Two charts</option><option value="3">Three charts</option><option value="4">Four charts</option></select>
+      <label><input type="checkbox" checked> Sync symbol</label>
+      <label><input type="checkbox"> Sync timeframe</label>
+      <label><input type="checkbox" checked> Sync crosshair</label>
+      <label><input type="checkbox"> Sync date range</label>
+      <label><input type="checkbox" checked> Sync drawings by symbol</label>
+      <section class="grid-own-tools" hidden>
+        <strong>Use own tools</strong>
+        <small>Pick a tool on any chart and draw on any other. Check a chart below to keep its tools independent.</small>
+        <div></div>
+      </section>
+    </section>
+    <dialog id="pa-editor" aria-labelledby="pa-title">
+      <form>
+        <div class="pa-line"><strong id="pa-title"></strong><button type="button" class="ai-hdr-btn" aria-label="Cancel">✕</button></div>
+        <label>Price<input id="pa-price" type="number" required min="0.000000000001" step="any"></label>
+        <label>Condition and sound<select id="pa-mode"></select></label>
+        <small id="pa-help"></small>
+        <div class="pa-line"><button type="button" id="pa-test" class="tb-btn">Test sound</button><button id="pa-save" class="tb-btn primary">Create alert</button></div>
+      </form>
+    </dialog>
+    <div id="pa-banner" role="status" hidden><span></span><button class="tb-btn primary"></button></div>
     <div id="news-article-modal" class="modal-backdrop hidden">
       <div class="modal news-article-modal">
         <div class="modal-header">

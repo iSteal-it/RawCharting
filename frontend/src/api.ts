@@ -1,4 +1,5 @@
 export interface Mt5Status {
+  journal_terminal?: string;
   connected: boolean;
   status: string;
   message: string;
@@ -194,6 +195,9 @@ export type JournalSource = 'manual' | 'mt5' | 'replay' | 'live_demo';
 
 export interface JournalEntry {
   id: string;
+  sl_edited?: boolean;
+  tp_edited?: boolean;
+  rr_edited?: boolean;
   title: string;
   symbol: string;
   timeframe: string;
@@ -212,6 +216,10 @@ export interface JournalEntry {
   swap?: number | null;
   fee?: number | null;
   pips?: number | null;
+  pip_rule?: string;
+  pip_manual?: boolean;
+  pip_group?: string | null;
+  pip_size?: number | null;
   reason?: string;
   open_time?: number | null;
   close_time?: number | null;
@@ -253,6 +261,10 @@ export type JournalEntrySavePayload = {
   swap?: number | null;
   fee?: number | null;
   pips?: number | null;
+  pip_rule?: string;
+  pip_manual?: boolean;
+  pip_group?: string | null;
+  pip_size?: number | null;
   reason?: string;
   open_time?: number | null;
   close_time?: number | null;
@@ -406,7 +418,14 @@ export interface JournalCustomFieldDef {
   options?: string[];
 }
 
+export interface JournalTerminalBinding {
+  path: string;
+  account_key: string;
+}
+
 export interface JournalSettingsResponse {
+  pip_overrides?: Record<string, number>;
+  mt5_binding?: JournalTerminalBinding | null;
   last_account_key: string;
   accounts: Record<string, JournalAccountConfig>;
   hidden_builtin_fields?: string[];
@@ -609,7 +628,7 @@ export interface UpdateStatus {
   restart_required: boolean;
 }
 
-async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
+export async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     ...init,
     headers: {
@@ -621,7 +640,7 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
     let detail = `${res.status} ${res.statusText}`;
     try {
       const body = await res.json();
-      detail = body?.detail?.message || body?.detail || detail;
+      detail = body?.detail?.message || body?.detail?.[0]?.msg || body?.detail || detail;
     } catch {
       // ignore parse failure
     }
@@ -724,6 +743,13 @@ export const api = {
   getStatus: (reset = false) =>
     jsonFetch<Mt5Status>(`/api/status${reset ? '?reset=true' : ''}`, { cache: 'no-store' }),
 
+  getJournalStatus: async (path: string): Promise<Mt5Status> => {
+    const status = await jsonFetch<Mt5Status>(
+      `/api/journal/terminal-status?path=${encodeURIComponent(path)}`, { cache: 'no-store' },
+    );
+    return { ...status, journal_terminal: path };
+  },
+
   getTerminals: () =>
     jsonFetch<Mt5TerminalsResponse>('/api/terminals', { cache: 'no-store' }),
 
@@ -772,6 +798,8 @@ export const api = {
     if (typeof toMs === 'number' && Number.isFinite(toMs)) {
       params.set('to_ms', String(Math.floor(toMs)));
     }
+    if (typeof window !== 'undefined' && window.frameElement && location.search.includes('linkedChart'))
+      params.set('linked', 'true');
     return jsonFetch<BarsResponse>(`/api/bars?${params.toString()}`, { signal });
   },
 
@@ -781,6 +809,7 @@ export const api = {
     toMs: number,
     includeOpen = true,
     signal?: AbortSignal,
+    journalTerminal?: string,
   ) => {
     const params = new URLSearchParams({
       symbol,
@@ -788,6 +817,7 @@ export const api = {
       to_ms: String(Math.floor(toMs)),
       include_open: String(includeOpen),
     });
+    if (journalTerminal) params.set('journal_terminal', journalTerminal);
     return jsonFetch<Mt5TradeHistoryResponse>(`/api/trade-history?${params.toString()}`, {
       signal,
       cache: 'no-store',
@@ -827,7 +857,7 @@ export const api = {
     flag_names?: Record<string, string>;
     symbols?: string[];
   }) =>
-    jsonFetch<WatchlistStateResponse>('/api/storage/watchlist', {
+    orderedFetch<WatchlistStateResponse>('/api/storage/watchlist', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
@@ -878,7 +908,11 @@ export const api = {
       { method: 'DELETE' },
     ),
 
-  getNotes: () => jsonFetch<{ notes: SavedNote[] }>('/api/storage/notes', { cache: 'no-store' }),
+  getNoteIndex: (search = '', signal?: AbortSignal) =>
+    jsonFetch<{notes: Array<Omit<SavedNote, 'content_html'> & {content_html?: string; preview?: string}>}>(
+      '/api/storage/notes?' + new URLSearchParams({summary: 'true', search}), {cache:'no-store', signal}),
+  getNoteBodies: (ids: string[], signal?: AbortSignal) =>
+    jsonFetch<{notes: SavedNote[]}>('/api/storage/notes?ids=' + encodeURIComponent(ids.join(',')), {cache:'no-store', signal}),
 
   saveNote: (
     payload: {
@@ -890,16 +924,17 @@ export const api = {
     },
     keepalive = false,
   ) =>
-    jsonFetch<SavedNote>('/api/storage/notes', {
+    orderedFetch<SavedNote>('/api/storage/notes', {
       method: 'POST',
       body: JSON.stringify(payload),
       keepalive,
-    }),
+    }, `note:${payload.id ?? ''}`),
 
   deleteNote: (id: string) =>
-    jsonFetch<{ deleted: boolean; id: string }>(
+    orderedFetch<{ deleted: boolean; id: string }>(
       `/api/storage/notes/${encodeURIComponent(id)}`,
       { method: 'DELETE' },
+      `note:${id}`,
     ),
 
   uploadNoteSnapshot: (imageDataUrl: string) =>
@@ -940,6 +975,10 @@ export const api = {
       method: 'DELETE',
     }),
 
+  journalEquity: (journal_id:string, account:string) =>
+    jsonFetch<{step:number; quotes:Record<string,{factor:number|null; prices:[number,number,number][]}>}>(
+      '/api/storage/journal/equity?'+new URLSearchParams({journal_id,account}), {cache:'no-store'}),
+
   getJournalSettings: (journalId?: string) =>
     jsonFetch<JournalSettingsResponse>(
       journalId
@@ -961,7 +1000,21 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  recalculatePips: (journal_id: string, sizes: Record<string, number | null>, overrides: Record<string, number>, visible: boolean) =>
+    orderedFetch<{ updated: number; settings: JournalSettingsResponse }>(
+      '/api/storage/journal/pips',
+      { method: 'POST', body: JSON.stringify({ journal_id, sizes, overrides, visible }) },
+      `journal:${journal_id}`,
+    ),
+
+  bindJournalTerminal: (journal_id: string, path: string, account_key: string) =>
+    jsonFetch<JournalSettingsResponse>('/api/storage/journal/terminal', {
+      method: 'POST',
+      body: JSON.stringify({ journal_id, path, account_key }),
+    }),
+
   syncMt5Journal: (payload: {
+    terminal_path: string;
     account_key: string;
     journal_id?: string;
     trades: JournalEntrySavePayload[];
@@ -985,7 +1038,7 @@ export const api = {
       `journal:${journalId ?? ''}`,
     ),
 
-  saveJournalEntry: (payload: JournalEntrySavePayload & { journal_id?: string }, keepalive = false) =>
+  saveJournalEntry: (payload: JournalEntrySavePayload & { journal_id?: string; terminal_path?: string }, keepalive = false) =>
     orderedFetch<JournalEntry>('/api/storage/journal', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -1067,10 +1120,18 @@ export const api = {
       { method: 'DELETE' },
     ),
 
+  journalChat: (payload: {journal_id:string; connection:string; message:string;
+    snapshot_base64?:string|null; active_skill_ids?:string[];
+    history: {role:string; text:string}[]; context:object}, signal:AbortSignal, status:(s:string)=>void) =>
+    ndjsonFetch<AIChatResponse>('/api/ai/journal', {
+      method:'POST', body:JSON.stringify(payload), signal,
+    }, status),
+
   aiChat: (
     payload: {
       connection?: string;
       session_id?: string | null;
+      history?: {role:string; text:string}[];
       message: string;
       model?: string;
       thinking_level?: string;

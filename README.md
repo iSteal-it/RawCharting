@@ -48,11 +48,48 @@ The default layout uses a single 44 px top toolbar, a 32 px bottom bar and two 4
 - **Reset to default view** restores the panels, tool order, pinned timeframes, spacing and accent. **Undo reset** restores the previous workspace while the editor is open. Your chart theme, drawings, custom timeframes, notes and indicators stay intact.
 
 ### Watchlist, Multi-Terminal MT5 & Market News
+
+**Trading accounts** — The main **Demo Trading** button opens the local simulator. The arrow offers the simulator and the current chart terminal’s login. To use another account, switch the chart terminal first. Changing the chart account clears the trading selection. Click the account number to open the bar. Drag its grip to move it, or double-click the grip to reset its position.
+
+**Real accounts send real orders.** Verify the broker, login, chart symbol and volume on the confirmation screen. Market, limit, stop and stop-limit entries support buy and sell directions. Pending entries accept an expiry in local time. Blank expiry means good till cancelled. MT5 and the broker must allow the requested operation. Open the exact symbol before managing a trade. If submission is interrupted, check the terminal before trying again.
+
+**Trade management** — Open the MT5 bar or select **Manage** on the simulator. Drag the chart labels for SL, TP and pending entry, or use **Pending → Edit**. The live bar shows floating profit and refreshes positions and orders automatically. In **Positions**, use **SL/TP** for entry-price breakeven and **Partial** for 25%, 50%, 75% or custom lots. Presets round down to the volume step. An unavailable size is disabled.
+
+**Managed exits** — In **Positions → Exits**, set a trailing distance in absolute price units and up to three target prices with lots to close at each. The trail starts after price moves favorably by the chosen distance. Put targets before any final broker TP. **Clear all** and confirm to stop the plan. Manual closes stop that position’s plan.
+
+After confirmation the local MT5 bridge can send automatic changes and market closes without another prompt, even with the panel hidden. It samples quotes roughly once per second and can miss fast moves. Fills can differ from targets. Plans are held in memory and stop on bridge shutdown, terminal/account changes, failed execution or unexpected position changes. Check remaining protection in MT5. Simulator exits require Demo Trading enabled, a running chart and incoming quotes.
+
+**Chart layouts** — The grid button beside Chart Settings opens single, two, three and four-chart layouts. Link the symbol, timeframe, crosshair and visible date range independently. Unlink symbol or timeframe to change it in each secondary header. Matching symbols can mirror drawings from the primary chart. Trading, drawing edits, indicators and replay are controlled on the primary chart. The other panes stay live.
+
+**Economic calendar** — Open the calendar above News. Filter by currency and impact, or include recent events. Times use the computer’s local zone. The bridge requests seven days of releases from the [ShowMyTrades public calendar](https://showmytrades.com/docs/api/economic-calendar) and caches them for 15 minutes. Stale or unavailable feeds are labeled.
+
+**History** displays executed deals in the selected account’s server time. Today, Yesterday, Last 3 days, Last 7 days and custom dates are available. Custom ranges load a week at a time and each screen contains up to 40 deals.
+
 - **Advanced Watchlist**: Drag-and-drop symbol reordering, custom sections, color flags, custom labels, and **14 real-time MT5 columns** (Last, Bid, Ask, Spread, High, Low, Open, Prev Close, Change, Change %, Volume, Time, Swap Long, Swap Short).
 - **Multi-Terminal MT5 Switcher**: Automatically detects running MT5 terminals (Pepperstone, IC Markets, FTMO, XM, HFM, MetaQuotes Demo, etc.) and lets you switch terminals from the top bar.
 - **Integrated Market News & Analysis**: Live news and technical analysis charts from Economies.com, FXStreet, and any custom RSS/Atom feeds or websites you add, with one-click **Ask AI About This**.
 
 ---
+
+### Trade Journal tools
+
+Use **AI** on the full journal page to open a draggable, resizable chat. The chart and journal share provider, key, model and skill settings. Sending a question shares the current journal’s saved text, trades across all dates, custom fields, cashflows, balances, recorded equity and reviews with that provider. Keep private information out of notes you share. **Snapshot** previews the selected entry’s first saved image or opens a file chooser. **News & Analysis** requests recent headlines for the selected symbol. Chart actions stay on the chart. Switching journals or pressing **+** clears the chat. Each request includes up to six preceding exchanges. A large journal can exceed the provider’s context limit.
+
+Use **Analytics & Calendar → Floating equity** for recorded MT5 equity and estimates between readings. Clear dashboard filters first. Hover over a point to see its time, value and source. The browser saves up to 10,000 readings per journal, keeping the last successful sync per minute. Journal backups include these readings.
+
+Open **What if** on the dashboard to compare actual results with rules for entry count, realized losses, sessions, weekdays or excluded labels. The simulation uses the active journal range and filters. It never edits trades or places orders.
+
+Open **Analytics & Calendar → Dashboard → Customize**. The **Review & goals** cards start hidden. Open **Journal tools** in the same dialog for the following options.
+
+- **Filters** combines dates, symbol, direction, tags and custom fields. Save a named view to reuse its filters. Applying a filter temporarily hides account cash flows, Balance and TWR because a subset of trades cannot reconstruct account returns. Use **Clear filters** on the dashboard to return to the full journal range.
+- **Compare** shows two inclusive periods within the selected journal range. Both use the same non-date filters.
+- **Playbooks** saves strategy rules. Add the prebuilt fields you want and fill them in on individual trades. Record initial risk as a positive amount in account currency. Realized R is net P&L divided by that amount. When planned R is available, the comparison uses trades with both values. Mistake totals show the results of trades you flagged, without estimating what a different decision would have earned.
+- **Reviews** saves daily and Monday-to-Sunday notes in your journal timezone. Use the full journal page to append a template to the selected entry. Save the entry after editing.
+- **Goals** tracks closed results and journal completion. A daily breach counts once when cumulative realized P&L reaches the loss limit, even if the day later recovers. Limits do not block orders.
+- **Replay** reads native 1M, 5M, 15M, 30M, 1H, 4H or 1D candles for the exact symbol on the locked MT5 login. Change timeframe during replay to pause at the corresponding candle. Entry and exit candles can include movement outside the trade. Excursions always use fills and complete one-minute candles within the trade. The exit percentage measures signed price movement divided by maximum favorable movement. Partial fills, spread and missing bars can affect the estimate.
+- **Data** compares saved closed trades with the last successful MT5 sync. Back up each journal separately. Save edits and finish syncing first. Review notes, goals, playbook rules, saved filters, cash flows and layouts are browser-specific and are included in the journal backup. Restoring a file creates a separate journal and preserves the terminal lock. Keep backup files private.
+
+In a linked journal, manual, demo and replay entries remain editable but do not affect MT5 performance or appear as MT5 start entries. For MT4, choose an English 14-column HTML statement in **Data**, enter the account currency and broker UTC offset in minutes, and create a separate journal. This imports closed buy and sell transactions with fees. Use separate files for periods with different offsets. MT4 live sync is unavailable.
 
 ## How to Download & Install RawCharting (Windows 64-bit)
 

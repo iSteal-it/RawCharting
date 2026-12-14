@@ -1,3 +1,4 @@
+import { appendPagedRows } from './journalPager';
 import { type JournalAccountConfig, type Mt5BalanceOpType } from './api';
 import {
   formatJournalClockTime,
@@ -6,6 +7,17 @@ import {
   formatJournalPrice,
   type DayStartEntryOption,
 } from './journalStore';
+
+export type SelectedDayOption = DayStartEntryOption & { shortLabel: string };
+
+function selectedOption(item: DayStartEntryOption, index: number, timeZone?: string): SelectedDayOption {
+  const clock = formatJournalClockTime(item.timeMs, false, timeZone);
+  const amount = item.entryKind === 'balance' && item.pnl !== null
+    ? ' (' + formatJournalPnl(item.pnl, true, item.accountCurrency) + ')' : '';
+  const name = item.entryKind === 'balance' ? item.title
+    : [item.symbol, item.side].filter(Boolean).join(' ') || item.title || 'Trade';
+  return { ...item, shortLabel: '#' + (index + 1) + ' · ' + clock + ' ' + name + amount };
+}
 
 export interface RenderDayStartPickerParams {
   container: HTMLElement;
@@ -16,7 +28,7 @@ export interface RenderDayStartPickerParams {
   error: string | null;
   compact?: boolean;
   timeZone?: string;
-  onSelect: (option: DayStartEntryOption | null) => void;
+  onSelect: (option: SelectedDayOption | null) => void;
 }
 
 const CASH_OP_BADGE: Record<Mt5BalanceOpType, { text: string; cls: string }> = {
@@ -57,6 +69,7 @@ export function formatStartEntryTriggerLabel(
 export function renderDayStartEntriesList(params: RenderDayStartPickerParams): void {
   const { container, dateStr, options, selectedEntryId, loading, error, compact, timeZone, onSelect } = params;
   container.replaceChildren();
+  container.scrollTop = 0;
 
   if (!dateStr) {
     const empty = document.createElement('div');
@@ -116,7 +129,9 @@ export function renderDayStartEntriesList(params: RenderDayStartPickerParams): v
     return;
   }
 
-  for (let i = 0; i < options.length; i += 1) {
+  const focus = selectedEntryId
+    ? options.findIndex(opt => opt.key === selectedEntryId || opt.entryId === selectedEntryId) : 0;
+  appendPagedRows(container, 'Starting entry', options.length, i => {
     const opt = options[i];
     const isSelected =
       Boolean(selectedEntryId) &&
@@ -220,7 +235,7 @@ export function renderDayStartEntriesList(params: RenderDayStartPickerParams): v
       right.appendChild(tick);
     }
     row.append(left, right);
-    row.addEventListener('click', () => onSelect(opt));
-    container.appendChild(row);
-  }
+    row.addEventListener('click', () => onSelect(selectedOption(opt, i, timeZone)));
+    return row;
+  }, focus);
 }

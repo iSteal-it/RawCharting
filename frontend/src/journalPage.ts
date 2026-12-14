@@ -1,7 +1,17 @@
+import { appendPagedRows, createPager, TRADE_PAGE_SIZE } from './journalPager';
+import { createJournalReport, journalPageSlice } from './journalReport';
+import { initReviewTools } from './journalTools';
+import { initJournalAI, journalContext } from './journalAI';
+import { readReview, reviewCards } from './journalReview';
+import { buildInsightCards } from './journalInsightCards';
+import { initDashboard } from './journalDashboard';
+import { initPipUi } from './journalPipUi';
+import { initJournalTerminal } from './journalTerminal';
 import { createBreakdownView, setFieldCardVisibility } from './journalBreakdowns';
 import './styles.css';
 import './workspace.css';
 import './controls.css';
+import './assistant.css';
 import './workspace';
 import {
   api,
@@ -19,18 +29,19 @@ import { flashButtonConfirm, initGlobalButtonFeedback, showAppToast } from './bu
 import {
   formatStartEntryTriggerLabel,
   renderDayStartEntriesList,
+  type SelectedDayOption,
 } from './journalDayPicker';
 import {
   DEFAULT_HIDDEN_BUILTIN_FIELDS,
   JOURNAL_OUTCOME_META,
   candidateToJournalPayload,
-  computeAccountStartingBalance,
-  computeJournalAnalytics,
   computeTradePips,
   computeTradeRR,
   countSnapshotsInHtml,
   createBlankJournalDraft,
   createJournalStore,
+  generateJournalId,
+  journalPreview,
   deriveMt5AccountKey,
   endOfLocalDayMs,
   entryDurationMs,
@@ -39,6 +50,7 @@ import {
   exportJournalAsJson,
   fetchMt5ImportCandidates,
   filterBalanceOpsForAccountAndRange,
+  mt4Currency,
   filterEntriesForAccountAndRange,
   formatAccountLabel,
   formatEntryDisplayTitle,
@@ -73,12 +85,9 @@ import {
   createCustomFieldsWidget,
   initBuiltinFieldsController,
   initJournalBookControls,
-  prefetchJournalBrokerSpecs,
-  requestJournalSymbolSpec,
 } from './journalFieldsHelper';
 import {
   attachRichNoteEditor,
-  extractNotePreviewText,
   readImageFileAsSafeDataUrl,
   type RichNoteEditorHandle,
 } from './noteRichEditor';
@@ -135,7 +144,12 @@ function writeLocalTheme(theme: 'light' | 'dark'): void {
 
 function bootstrapJournalPage(): void {
   initGlobalButtonFeedback();
-  const store = createJournalStore();
+  let isDirty = false;
+  const store = createJournalStore(()=>isDirty);
+  const pipUi = initPipUi(store, () => {
+    renderEntriesSidebar();
+    renderAnalyticsView();
+  });
 
   const ui = {
     accountLabel: byId<HTMLElement>('jp-account-label'),
@@ -170,8 +184,6 @@ function bootstrapJournalPage(): void {
     journalConfirmText: byId<HTMLSpanElement>('jp-journal-confirm-text'),
     journalConfirmBtn: byId<HTMLButtonElement>('jp-journal-confirm-btn'),
     journalCancelBtn: byId<HTMLButtonElement>('jp-journal-cancel-btn'),
-    scopeActiveBtn: byId<HTMLButtonElement>('jp-scope-active-btn'),
-    scopeAllBtn: byId<HTMLButtonElement>('jp-scope-all-btn'),
     rangeControls: byId<HTMLDivElement>('jp-range-controls'),
     startDateInput: byId<HTMLInputElement>('jp-start-date'),
     tzWrap: byId<HTMLDivElement>('jp-tz-wrap'),
@@ -281,6 +293,19 @@ function bootstrapJournalPage(): void {
     importRefresh: byId<HTMLButtonElement>('jp-import-refresh'),
     importModalList: byId<HTMLDivElement>('jp-import-modal-list'),
   };
+  const tools = initReviewTools(store, getScopedEntries, getDisplayTimeZone, () => getEffectiveAccountState().currency, () => { renderAnalyticsView(); }, text => {
+    if (!activeEntryId) throw Error('Select an existing journal entry first.');
+    const note = document.createElement('div');
+    for (const line of text.split('\n')) {
+      const p = document.createElement('p');
+      p.textContent = line;
+      note.append(p);
+    }
+    richEditor.setHtml(richEditor.getHtml() + note.innerHTML);
+    setView('journal');
+    markDirty();
+  });
+  const dashboard = initDashboard(document.getElementById('jp-view-analytics')!, false, tools);
   const renderBreakdowns = createBreakdownView(ui.breakdownsGrid, false);
 
   // ---------------- Theme Sync ----------------
@@ -339,14 +364,12 @@ function bootstrapJournalPage(): void {
 
   let currentView: PageView = 'journal';
   let activeEntryId: string | null = initialRequestedId || prefs.activeEntryId;
-  let accountScope: 'active' | 'all' = 'active';
   let searchQuery = '';
   let filterOutcome: 'all' | JournalOutcome = 'all';
   let filterSide: 'all' | 'BUY' | 'SELL' = 'all';
   let filterSymbol = 'all';
   let sortMode: SortMode = 'traded_desc';
 
-  let isDirty = false;
   let hydrating = false;
   let pendingDeleteId: string | null = null;
 
@@ -363,6 +386,7 @@ function bootstrapJournalPage(): void {
   let activeAccountKey = '';
   let activeAccountCurrency = '';
   let activeDigits: number | null = null;
+  let activePipRule: string | undefined;
   let loadedOpenTimeMs: number | null = null;
   let loadedCloseTimeMs: number | null = null;
   let loadedOpenInputVal = '';
@@ -407,7 +431,7 @@ function bootstrapJournalPage(): void {
   let setupDayLoading = false;
   let setupDayError: string | null = null;
   let setupDayToken = 0;
-  let setupSelectedEntry: DayStartEntryOption | null = null;
+  let setupSelectedEntry: SelectedDayOption | null = null;
   let lastSetupRenderSig = '';
 
   ui.setupStart.value = toLocalDateInputValue(
@@ -428,12 +452,13 @@ function bootstrapJournalPage(): void {
   } {
     const liveKey = deriveMt5AccountKey(liveStatus);
     const settings = store.getSettings();
-    const accountKey = liveKey || settings.last_account_key || '';
+    const accountKey = settings.mt5_binding?.account_key || settings.last_account_key || '';
     const config = accountKey ? store.getAccountConfig(accountKey) : null;
-    const connected = Boolean(liveStatus?.connected && liveKey);
+    const connected = Boolean(liveStatus?.connected && liveKey && liveKey === accountKey);
     const currency =
       (connected ? liveStatus?.account_currency : config?.account_currency) ||
       config?.account_currency ||
+      (!accountKey && mt4Currency(store.getEntries())) ||
       'USD';
     const balance =
       (connected ? liveStatus?.account_balance : config?.account_balance) ??
@@ -514,44 +539,26 @@ function bootstrapJournalPage(): void {
     },
   });
 
-  function getScopedEntries(): JournalEntry[] {
+  function getScopedEntries(includePracticeForEditing = false): JournalEntry[] {
     const { accountKey, config } = getEffectiveAccountState();
-    return filterEntriesForAccountAndRange(store.getEntries(), accountKey, config, accountScope);
+    return filterEntriesForAccountAndRange(store.getEntries(), accountKey, config, includePracticeForEditing);
   }
 
   function getScopedBalanceOps(): Mt5BalanceOperation[] {
     const { accountKey, config } = getEffectiveAccountState();
-    if (accountScope === 'all') {
-      return store.getBalanceOps();
-    }
-    return filterBalanceOpsForAccountAndRange(store.getBalanceOps(accountKey || undefined), config);
+    return filterBalanceOpsForAccountAndRange(store.getBalanceOps(accountKey), config);
   }
 
-  function computeCurrentAnalytics(): { analytics: JournalAnalytics; currency: string; scoped: JournalEntry[] } {
-    const scoped = getScopedEntries();
-    const scopedOps = getScopedBalanceOps();
-    const settings = store.getSettings();
-    const { accountKey, config, currency, balance } = getEffectiveAccountState();
-    const startingBalance = computeAccountStartingBalance({
-      currentBalance: balance,
-      allEntries: store.getEntries(),
-      allBalanceOps: store.getBalanceOps(accountKey || undefined),
-      accountKey,
-      accountConfig: config,
-      scope: accountScope,
-    });
-    const analytics = computeJournalAnalytics(scoped, {
-      currentBalance: balance,
-      startingBalance,
-      balanceOps: scopedOps,
-      hiddenFields: settings.hidden_builtin_fields,
-      customFieldDefs: settings.custom_field_defs,
-      timeZone: getDisplayTimeZone(),
-    });
-    return { analytics, currency, scoped };
-  }
+  const computeCurrentAnalytics = createJournalReport(store,tools,getEffectiveAccountState,getDisplayTimeZone,pipUi.group);
 
   function syncAccountBarUI(): void {
+    if (terminal.sync()) {
+      liveStatus = null;
+      selectedDateKey = null;
+      setBarDayPickerOpen(false);
+      closeImportModal();
+      if (store.getSettings().mt5_binding) void refreshStatusAndAutoSync();
+    }
     const { accountKey, config, connected, currency, balance } = getEffectiveAccountState();
     const settings = store.getSettings();
     const tz = getDisplayTimeZone();
@@ -576,14 +583,11 @@ function bootstrapJournalPage(): void {
     } else if (config) {
       ui.accountLabel.textContent = `${formatAccountLabel(config)} (Offline)`;
     } else {
-      ui.accountLabel.textContent = 'MT5 Disconnected';
+      ui.accountLabel.textContent = store.getSettings().mt5_binding ? 'Locked MT5 account offline' : 'Choose an MT5 terminal';
     }
 
-    ui.scopeActiveBtn.classList.toggle('active', accountScope === 'active');
-    ui.scopeAllBtn.classList.toggle('active', accountScope === 'all');
-
     const hasConfiguredStart = typeof config?.start_date_ms === 'number';
-    const disableRange = accountScope === 'all' || !accountKey;
+    const disableRange = !accountKey;
     ui.startDateInput.disabled = disableRange;
     ui.startEntryBtn.disabled = disableRange || !hasConfiguredStart;
     ui.endPresentBtn.disabled = disableRange;
@@ -663,7 +667,7 @@ function bootstrapJournalPage(): void {
     const tz = getDisplayTimeZone();
     const dateStr = barPickerDateStr || ui.startDateInput.value;
     const selectedId = config?.start_entry_id ?? null;
-    const sig = `${tz}|${dateStr}|${selectedId ?? ''}|${dayPickerLoading}|${dayPickerError ?? ''}|${dayPickerOptions.map((o) => `${o.key}:${o.pnl ?? ''}`).join(',')}`;
+    const sig = `${tz}|${dateStr}|${selectedId ?? ''}|${dayPickerLoading}|${dayPickerError ?? ''}`;
     if (!force && sig === lastBarRenderSig) return;
     lastBarRenderSig = sig;
 
@@ -725,6 +729,7 @@ function bootstrapJournalPage(): void {
       timeZone: getDisplayTimeZone(),
     });
     if (myToken !== dayPickerToken) return;
+    lastBarRenderSig = '';
     dayPickerOptions = res.options;
     dayPickerError = res.error;
     dayPickerLoading = false;
@@ -774,7 +779,7 @@ function bootstrapJournalPage(): void {
   function renderSetupDayPicker(force = false): void {
     const dateStr = ui.setupStart.value;
     const tz = getDisplayTimeZone();
-    const sig = `${tz}|${dateStr}|${setupSelectedEntry?.key ?? ''}|${setupDayLoading}|${setupDayError ?? ''}|${setupDayOptions.map((o) => `${o.key}:${o.pnl ?? ''}`).join(',')}`;
+    const sig = `${tz}|${dateStr}|${setupSelectedEntry?.key ?? ''}|${setupDayLoading}|${setupDayError ?? ''}`;
     if (!force && sig === lastSetupRenderSig) return;
     lastSetupRenderSig = sig;
 
@@ -811,22 +816,30 @@ function bootstrapJournalPage(): void {
       timeZone: getDisplayTimeZone(),
     });
     if (myToken !== setupDayToken) return;
+    lastSetupRenderSig = '';
     setupDayOptions = res.options;
     setupDayError = res.error;
     setupDayLoading = false;
     renderSetupDayPicker(true);
   }
 
+  const terminal = initJournalTerminal(store, async () => {
+    if (isDirty && hasActiveContent() && !await saveActiveEntry()) throw Error('Save your latest changes before switching.');
+  });
+
   async function refreshStatusAndAutoSync(forceSync = false): Promise<void> {
+    const jid = store.getActiveJournalId();
+    const previous = liveStatus;
     try {
-      const prevKey = deriveMt5AccountKey(liveStatus);
-      const nextStatus = await api.getStatus();
+      const prevKey = deriveMt5AccountKey(previous);
+      const nextStatus = await terminal.poll();
+      if (jid !== store.getActiveJournalId() || previous !== liveStatus) return;
       liveStatus = nextStatus;
       const nextKey = deriveMt5AccountKey(nextStatus);
+      if (prevKey && nextKey !== prevKey) closeImportModal();
       syncAccountBarUI();
 
-      if (nextStatus.connected && nextKey) {
-        prefetchJournalBrokerSpecs(store.getEntries().map((e) => e.symbol));
+      if (nextStatus?.connected && nextKey) {
         const acctCfg = store.getAccountConfig(nextKey);
         const hasConfiguredStart = typeof acctCfg?.start_date_ms === 'number';
         const needsStartupSync = !didInitialSyncOnLoad && hasConfiguredStart;
@@ -859,6 +872,9 @@ function bootstrapJournalPage(): void {
       renderEntriesSidebar();
       if (currentView === 'analytics') renderAnalyticsView();
     } catch {
+      if (jid !== store.getActiveJournalId() || previous !== liveStatus) return;
+      liveStatus = null;
+      if (forceSync) showAppToast('Could not refresh journal MT5 connection', 'warn');
       syncAccountBarUI();
     }
   }
@@ -874,7 +890,7 @@ function bootstrapJournalPage(): void {
     ui.viewAnalytics.classList.toggle('hidden', view !== 'analytics');
     if (view === 'analytics') {
       renderAnalyticsView();
-    }
+    } else renderEntriesSidebar();
   }
 
   function renderTopKpis(analytics: JournalAnalytics, currency: string): void {
@@ -885,9 +901,11 @@ function bootstrapJournalPage(): void {
       analytics.closedCount > 0 ? formatJournalPnl(analytics.netPnl, false, currency) : '—';
     ui.topPnl.classList.toggle('pos', analytics.closedCount > 0 && analytics.netPnl > 0);
     ui.topPnl.classList.toggle('neg', analytics.closedCount > 0 && analytics.netPnl < 0);
+    const label = ui.topPips.previousElementSibling;
+    if (label) label.textContent = (analytics.selectedPipGroup || 'Journal') + ' pips';
     ui.topPips.textContent =
       analytics.totalPips !== null
-        ? `${analytics.totalPips > 0 ? '+' : ''}${analytics.totalPips.toFixed(1)}p`
+        ? `${analytics.totalPips > 0 ? '+' : ''}${analytics.totalPips.toFixed(2)}p`
         : '—';
     ui.topPips.classList.toggle('pos', (analytics.totalPips ?? 0) > 0);
     ui.topPips.classList.toggle('neg', (analytics.totalPips ?? 0) < 0);
@@ -937,16 +955,36 @@ function bootstrapJournalPage(): void {
   }
 
   // ---------------- Sidebar Entries List ----------------
+  let searchIndex = new WeakMap<JournalEntry, string>();
+  let searchSchema = '';
+  let knownFields: { entries: JournalEntry[]; schema: string; keys: string[] } | undefined;
+  function knownFieldKeys() {
+    const entries = store.getEntries();
+    const defs = store.getSettings().custom_field_defs;
+    const schema = JSON.stringify(defs?.map(d => d.key));
+    if (knownFields?.entries !== entries || knownFields.schema !== schema) {
+      knownFields = { entries, schema, keys: collectKnownCustomFieldKeys(entries, defs) };
+    }
+    return knownFields.keys;
+  }
+
   function getFilteredEntries(entries: JournalEntry[]): JournalEntry[] {
     const q = searchQuery.trim().toLowerCase();
     const settings = store.getSettings();
     const hiddenSet = new Set(settings.hidden_builtin_fields ?? []);
     const activeCustomKeys = new Set((settings.custom_field_defs ?? []).map((d) => d.key.toLowerCase()));
+    const schema = JSON.stringify([...hiddenSet, [...activeCustomKeys]]);
+    if (searchSchema !== schema) {
+      searchSchema = schema;
+      searchIndex = new WeakMap();
+    }
     const out = entries.filter((e) => {
       if (filterOutcome !== 'all' && e.status !== filterOutcome) return false;
       if (filterSide !== 'all' && e.side !== filterSide) return false;
       if (filterSymbol !== 'all' && e.symbol !== filterSymbol) return false;
       if (!q) return true;
+      const cached = searchIndex.get(e);
+      if (cached !== undefined) return cached.includes(q);
       const customHay = Object.entries(e.custom_fields || {})
         .filter(([k]) => activeCustomKeys.has(k.toLowerCase()))
         .map(([k, v]) => `${k} ${v}`)
@@ -960,10 +998,12 @@ function bootstrapJournalPage(): void {
         e.reason,
         !hiddenSet.has('tags') ? e.tags.join(' ') : '',
         customHay,
-        extractNotePreviewText(e.content_html),
+        e.source_trade_id,
+        journalPreview(e),
       ]
         .join(' ')
         .toLowerCase();
+      searchIndex.set(e, hay);
       return hay.includes(q);
     });
 
@@ -984,19 +1024,59 @@ function bootstrapJournalPage(): void {
     return out;
   }
 
+  let listPage = 0, listFrame = 0;
+  let lastList: {
+    analytics: JournalAnalytics; page: number; key: string; selected: string | null;
+    scoped: JournalEntry[]; filtered: JournalEntry[];
+  } | undefined;
+  const pager = createPager('Journal entries', page => {
+    listPage = page;
+    ui.entriesList.scrollTop = 0;
+    renderEntriesSidebar();
+  });
+  pager.node.classList.add('jp-list-pages');
+  ui.entriesList.after(pager.node);
   function renderEntriesSidebar(): void {
-    const { analytics, currency, scoped } = computeCurrentAnalytics();
-    renderTopKpis(analytics, currency);
-    refreshDatalistsAndSymbolFilter(scoped);
-
-    const hasFilters =
-      searchQuery.trim() !== '' ||
-      filterOutcome !== 'all' ||
-      filterSide !== 'all' ||
-      filterSymbol !== 'all';
+    if(currentView!=='journal'||listFrame)return;
+    listFrame=requestAnimationFrame(()=>{
+      listFrame=0;
+      if(currentView==='journal')drawEntriesSidebar();
+    });
+  }
+  function drawEntriesSidebar():void {
+    const { analytics, currency } = computeCurrentAnalytics(false);
+    const previous = lastList;
+    const sameReport = previous?.analytics === analytics;
+    const scoped = sameReport ? previous.scoped : getScopedEntries(true);
+    if (!sameReport) {
+      renderTopKpis(analytics, currency);
+      refreshDatalistsAndSymbolFilter(scoped);
+    }
+    const key = JSON.stringify([store.getActiveJournalId(), searchQuery, filterOutcome, filterSide, filterSymbol, sortMode]);
+    if (previous?.key !== key) {
+      listPage = 0;
+      ui.entriesList.scrollTop = 0;
+    }
+    const sameResults = sameReport && previous.key === key;
+    if (sameResults && previous.page === listPage && previous.selected === activeEntryId) return;
+    const filtered = sameResults ? previous.filtered : getFilteredEntries(scoped);
+    const focus = previous?.selected !== activeEntryId ? activeEntryId : null;
+    const { pages, page, items } = journalPageSlice(filtered, listPage, TRADE_PAGE_SIZE, focus);
+    listPage = page;
+    lastList = { analytics, key, page, selected: activeEntryId, scoped, filtered };
+    if (sameResults && previous.page === page) {
+      for (const card of ui.entriesList.querySelectorAll<HTMLElement>('.jp-entry-card')) {
+        const selected = card.dataset.entryId === activeEntryId;
+        if (card.classList.contains('active') === selected) continue;
+        card.classList.toggle('active', selected);
+        card.setAttribute('aria-selected', String(selected));
+      }
+      return;
+    }
+    if (previous?.page !== page) ui.entriesList.scrollTop = 0;
+    pager.update(page, pages);
+    const hasFilters = searchQuery.trim() !== '' || filterOutcome !== 'all' || filterSide !== 'all' || filterSymbol !== 'all';
     ui.clearFiltersBtn.classList.toggle('hidden', !hasFilters);
-
-    const filtered = getFilteredEntries(scoped);
     ui.filteredCount.textContent =
       filtered.length === scoped.length
         ? `${scoped.length} ${scoped.length === 1 ? 'entry' : 'entries'}`
@@ -1014,11 +1094,14 @@ function bootstrapJournalPage(): void {
       return;
     }
 
-    for (const entry of filtered) {
+    const displayZone=getDisplayTimeZone();
+    const fragment=document.createDocumentFragment();
+    for (const entry of items) {
       const card = document.createElement('button');
       card.type = 'button';
       const meta = JOURNAL_OUTCOME_META[entry.status];
       card.className = `jp-entry-card is-${meta.tone}${entry.id === activeEntryId ? ' active' : ''}`;
+      card.dataset.entryId = entry.id;
       card.setAttribute('role', 'option');
       card.setAttribute('aria-selected', String(entry.id === activeEntryId));
 
@@ -1031,6 +1114,10 @@ function bootstrapJournalPage(): void {
       const outcomeBadge = document.createElement('span');
       outcomeBadge.className = `journal-outcome-pill is-${meta.tone}`;
       outcomeBadge.textContent = meta.badge;
+      if (entry.source !== 'mt5' && store.getSettings().mt5_binding) {
+        outcomeBadge.textContent += ' · ' + entry.source;
+        outcomeBadge.title = 'Excluded from MT5 performance';
+      }
       leftGroup.appendChild(outcomeBadge);
 
       if (entry.symbol) {
@@ -1102,7 +1189,7 @@ function bootstrapJournalPage(): void {
       dateEl.className = 'jp-card-date';
       dateEl.textContent = formatJournalDateTime(
         entry.traded_at || entry.updated_at,
-        getDisplayTimeZone(),
+        displayZone,
       );
 
       bottomRow.append(chips, dateEl);
@@ -1111,8 +1198,9 @@ function bootstrapJournalPage(): void {
       card.addEventListener('click', () => {
         void selectEntry(entry.id);
       });
-      ui.entriesList.appendChild(card);
+      fragment.appendChild(card);
     }
+    ui.entriesList.appendChild(fragment);
   }
 
   // ---------------- Editor Form Management ----------------
@@ -1136,6 +1224,10 @@ function bootstrapJournalPage(): void {
   }
 
   function hasActiveContent(): boolean {
+    if (isDirty && (activeEntryId || activeRating || ui.tagsInput.value.trim() ||
+        ui.symbolInput.value.trim() || ui.tfInput.value.trim() || ui.sessionInput.value ||
+        ui.emotionInput.value || ui.lotsInput.value || ui.slInput.value || ui.tpInput.value ||
+        ui.exitInput.value || ui.rrInput.value || ui.pipsInput.value || activeStatus !== 'planned')) return true;
     if (ui.titleInput.value.trim().length > 0) return true;
     if (!richEditor.isEmpty()) return true;
     if (parseOptionalNumber(ui.pnlInput.value) !== null) return true;
@@ -1152,7 +1244,9 @@ function bootstrapJournalPage(): void {
     return {
       id: overrideId ?? activeEntryId ?? undefined,
       title: ui.titleInput.value.trim(),
-      symbol: ui.symbolInput.value.trim().toUpperCase(),
+      symbol: ui.symbolInput.value.trim(),
+      pip_rule: activePipRule,
+      pip_manual: pipsManuallyEdited,
       timeframe: ui.tfInput.value.trim(),
       side: activeSide,
       status: activeStatus,
@@ -1191,6 +1285,8 @@ function bootstrapJournalPage(): void {
 
   function refreshDynamicPlaceholders(): void {
     applyDynamicPricePlaceholders({
+      ruleHint: activePipRule,
+      overrides: store.getSettings().pip_overrides,
       symbol: ui.symbolInput.value,
       side: activeSide,
       digits: activeDigits,
@@ -1231,6 +1327,8 @@ function bootstrapJournalPage(): void {
     }
 
     const computedPips = computeTradePips({
+      pip_rule: activePipRule,
+      overrides: store.getSettings().pip_overrides,
       symbol: ui.symbolInput.value.trim(),
       side: activeSide,
       entry_price: parseOptionalNumber(ui.entryInput.value),
@@ -1278,13 +1376,14 @@ function bootstrapJournalPage(): void {
       ui.durationBadge.classList.add('hidden');
     }
 
+    const costCurrency = activeAccountCurrency || getEffectiveAccountState().currency;
     const costParts: string[] = [];
-    if (activeGrossProfit !== null) costParts.push(`Gross ${formatJournalPnl(activeGrossProfit)}`);
+    if (activeGrossProfit !== null) costParts.push(`Gross ${formatJournalPnl(activeGrossProfit, false, costCurrency)}`);
     if (activeCommission !== null && Math.abs(activeCommission) > 0.001) {
-      costParts.push(`Comm ${formatJournalPnl(activeCommission)}`);
+      costParts.push(`Comm ${formatJournalPnl(activeCommission, false, costCurrency)}`);
     }
     if (activeSwap !== null && Math.abs(activeSwap) > 0.001) {
-      costParts.push(`Swap ${formatJournalPnl(activeSwap)}`);
+      costParts.push(`Swap ${formatJournalPnl(activeSwap, false, costCurrency)}`);
     }
     if (costParts.length > 0) {
       ui.costsBadge.textContent = costParts.join(' · ');
@@ -1315,7 +1414,17 @@ function bootstrapJournalPage(): void {
     ui.deleteConfirm.classList.add('hidden');
   }
 
+  let editVersion=0;
+  let draftId=generateJournalId();
+  let editorRecord:JournalEntry|null=null;
+  let editorJournal=store.getActiveJournalId();
+  let newEntryRequested=false;
   function loadEntryIntoWorkspace(draft: JournalEntrySavePayload | JournalEntry | null): void {
+    newEntryRequested=false;
+    editorJournal=store.getActiveJournalId();
+    editorRecord=draft?.id ? store.getEntry(draft.id) : null;
+    draftId=draft?.id || generateJournalId();
+    editVersion++;
     hideDeleteConfirm();
     hydrating = true;
     try {
@@ -1330,6 +1439,7 @@ function bootstrapJournalPage(): void {
       activeAccountKey = target.account_key || '';
       activeAccountCurrency = target.account_currency || '';
       activeDigits = target.digits ?? null;
+      activePipRule = target.pip_rule;
       activeGrossProfit = target.gross_profit ?? null;
       activeCommission = target.commission ?? null;
       activeSwap = target.swap ?? null;
@@ -1359,16 +1469,10 @@ function bootstrapJournalPage(): void {
       loadedCloseInputVal = ui.closeTimeInput.value;
       ui.sessionInput.value = target.session || '';
       ui.lotsInput.value = target.lots !== null && target.lots !== undefined ? String(target.lots) : '';
-      const pipsVal =
-        target.pips !== null && target.pips !== undefined
-          ? target.pips
-          : computeTradePips({
-              symbol: target.symbol,
-              side: target.side,
-              entry_price: target.entry_price,
-              exit_price: target.exit_price,
-              digits: target.digits,
-            });
+      const pipsVal = target.pip_manual ? target.pips ?? null : computeTradePips({
+        symbol: target.symbol, side: target.side, entry_price: target.entry_price, exit_price: target.exit_price,
+        pip_rule: activePipRule, overrides: store.getSettings().pip_overrides,
+      });
       ui.pipsInput.value = pipsVal !== null ? String(pipsVal) : '';
       lastAutoPips = pipsVal;
 
@@ -1380,7 +1484,7 @@ function bootstrapJournalPage(): void {
       ui.rrInput.value = target.rr !== null && target.rr !== undefined ? String(target.rr) : '';
       lastAutoRR = target.rr ?? null;
       rrManuallyEdited = false;
-      pipsManuallyEdited = false;
+      pipsManuallyEdited = !!target.pip_manual;
       ui.emotionInput.value = target.emotion || '';
       activeRating = Math.max(0, Math.min(5, Math.round(target.rating || 0)));
       ui.tagsInput.value = Array.isArray(target.tags) ? target.tags.join(', ') : '';
@@ -1389,9 +1493,7 @@ function bootstrapJournalPage(): void {
         curSettings.hidden_builtin_fields ?? [...DEFAULT_HIDDEN_BUILTIN_FIELDS],
       );
       customFieldsWidget.setFieldDefs(curSettings.custom_field_defs ?? []);
-      customFieldsWidget.setKnownKeys(
-        collectKnownCustomFieldKeys(store.getEntries(), curSettings.custom_field_defs),
-      );
+      customFieldsWidget.setKnownKeys(knownFieldKeys());
       customFieldsWidget.setFields(target.custom_fields);
       activeSource = target.source || 'manual';
       activeSourceTradeId = target.source_trade_id || '';
@@ -1402,14 +1504,6 @@ function bootstrapJournalPage(): void {
       syncRatingStars();
       syncStatusUI();
       refreshDynamicPlaceholders();
-      if (target.symbol.trim()) {
-        const expectedSym = target.symbol.trim().toUpperCase();
-        requestJournalSymbolSpec(target.symbol, (resolvedDigits) => {
-          if (ui.symbolInput.value.trim().toUpperCase() !== expectedSym) return;
-          if (activeDigits === null) activeDigits = resolvedDigits;
-          refreshDynamicPlaceholders();
-        });
-      }
       renderEntriesSidebar();
     } finally {
       hydrating = false;
@@ -1418,6 +1512,7 @@ function bootstrapJournalPage(): void {
 
   function markDirty(): void {
     if (hydrating) return;
+    editVersion++;
     isDirty = true;
     hideDeleteConfirm();
     syncStatusUI();
@@ -1435,20 +1530,37 @@ function bootstrapJournalPage(): void {
       return false;
     }
 
-    const prevId = activeEntryId;
-    const payload = collectPayload(prevId || undefined);
-    const saved = await store.saveEntry(payload, keepalive);
-    if (activeEntryId === prevId) {
-      activeEntryId = saved.id;
-      activeCreatedAt = saved.created_at;
-      isDirty = false;
-      store.setUiPrefs({ activeEntryId: saved.id });
+    const version=editVersion, jid=editorJournal;
+    if(jid!==store.getActiveJournalId())return false;
+    const payload = collectPayload(activeEntryId || draftId);
+    let saved:JournalEntry;
+    try {
+      saved = await store.saveEntry(payload, keepalive);
+    } catch (error) {
+      reportSaveFailure(error);
+      return false;
     }
-    customFieldsWidget.setKnownKeys(collectKnownCustomFieldKeys(store.getEntries()));
+    if (jid!==store.getActiveJournalId()) return false;
+    const sameVersion = version === editVersion;
+    if (draftId === saved.id) {
+      activeEntryId = saved.id;
+      newEntryRequested=false;
+      activeCreatedAt = saved.created_at;
+      editorRecord=store.getEntry(saved.id);
+      if (sameVersion) {
+        isDirty = false;
+        if (payload.status==='open' && saved.status!=='open') loadEntryIntoWorkspace(saved);
+      }
+      store.setUiPrefs({ activeEntryId: saved.id });
+    } else if (!sameVersion) {
+      return false;
+    }
+    customFieldsWidget.setKnownKeys(knownFieldKeys());
     syncStatusUI();
     renderEntriesSidebar();
     if (currentView === 'analytics') renderAnalyticsView();
 
+    if (!sameVersion) return false;
     if (explicit) {
       flashButtonConfirm(ui.saveBtn);
       showAppToast('Journal entry saved', 'success', 1300);
@@ -1459,7 +1571,7 @@ function bootstrapJournalPage(): void {
   async function selectEntry(id: string): Promise<void> {
     if (id === activeEntryId) return;
     if (isDirty && hasActiveContent()) {
-      await saveActiveEntry({ explicit: false });
+      if (!await saveActiveEntry()) return;
     }
     const target = store.getEntry(id);
     store.setUiPrefs({ activeEntryId: target?.id ?? null });
@@ -1469,16 +1581,20 @@ function bootstrapJournalPage(): void {
   async function startNewEntry(): Promise<void> {
     setView('journal');
     if (isDirty && hasActiveContent()) {
-      await saveActiveEntry({ explicit: false });
+      if (!await saveActiveEntry()) return;
     }
     const { accountKey, currency } = getEffectiveAccountState();
     store.setUiPrefs({ activeEntryId: null });
     loadEntryIntoWorkspace(
       createBlankJournalDraft({ account_key: accountKey, account_currency: currency }),
     );
+    newEntryRequested=true;
     ui.titleInput.focus();
   }
 
+  function reportSaveFailure(error:unknown):void {
+    showAppToast(error instanceof Error ? error.message : 'Could not save entry', 'warn');
+  }
   async function duplicateActiveEntry(): Promise<void> {
     const payload = collectPayload(undefined);
     delete payload.id;
@@ -1489,7 +1605,9 @@ function bootstrapJournalPage(): void {
     payload.open_time = nowMs;
     payload.close_time = nowMs;
     payload.traded_at = nowMs;
+    const version=editVersion;
     const saved = await store.saveEntry(payload);
+    if (editVersion!==version || editorJournal!==store.getActiveJournalId()) return;
     store.setUiPrefs({ activeEntryId: saved.id });
     loadEntryIntoWorkspace(saved);
     showAppToast('Entry duplicated', 'success', 1300);
@@ -1517,13 +1635,20 @@ function bootstrapJournalPage(): void {
 
   async function executeDeleteEntry(targetId: string): Promise<void> {
     hideDeleteConfirm();
-    if (targetId === '__draft__') {
-      loadEntryIntoWorkspace(null);
-      showAppToast('Draft discarded', 'neutral', 1300);
-      return;
+    let deleteTarget = targetId;
+    if (deleteTarget === '__draft__') {
+      const persistedId = activeEntryId || (draftId && store.getEntry(draftId)?.id) || null;
+      if (!persistedId) {
+        loadEntryIntoWorkspace(null);
+        showAppToast('Draft discarded', 'neutral', 1300);
+        return;
+      }
+      deleteTarget = persistedId;
     }
-    await store.deleteEntry(targetId);
-    const next = getScopedEntries()[0] || null;
+    const version=editVersion;
+    await store.deleteEntry(deleteTarget);
+    if (editVersion!==version || editorJournal!==store.getActiveJournalId()) return;
+    const next = getScopedEntries(true)[0] || null;
     store.setUiPrefs({ activeEntryId: next?.id ?? null });
     loadEntryIntoWorkspace(next);
     if (currentView === 'analytics') renderAnalyticsView();
@@ -1533,6 +1658,8 @@ function bootstrapJournalPage(): void {
   // ---------------- Analytics & Calendar View ----------------
   function renderEquityChart(analytics: JournalAnalytics, currency: string): void {
     renderEquityCurveChart({
+      store,
+      tradeFilterActive: tools.active(),
       chartEl: ui.equityChart,
       titleEl: ui.equityTitle,
       subEl: ui.equitySub,
@@ -1647,13 +1774,15 @@ function bootstrapJournalPage(): void {
 
     const list = document.createElement('div');
     list.className = 'jp-cf-list';
-    for (const op of events) {
+    const zone = getDisplayTimeZone();
+    appendPagedRows(list, 'Cash flows', events.length, index => {
+      const op = events[index];
       const row = document.createElement('div');
       row.className = 'jp-cf-row';
 
       const timeEl = document.createElement('span');
       timeEl.className = 'jp-cf-time';
-      timeEl.textContent = formatJournalDateTime(op.time_ms, getDisplayTimeZone());
+      timeEl.textContent = formatJournalDateTime(op.time_ms, zone);
 
       const typePill = document.createElement('span');
       typePill.className = `journal-cash-chip ${opBadgeMap[op.op_type] || 'is-credit'}`;
@@ -1668,13 +1797,29 @@ function bootstrapJournalPage(): void {
       amtEl.textContent = formatJournalPnl(op.amount, false, currency);
 
       row.append(timeEl, typePill, commentEl, amtEl);
-      list.appendChild(row);
-    }
+      return row;
+    });
     ui.cashflowsCard.appendChild(list);
   }
 
+  let analyticsFrame=0;
   function renderAnalyticsView(): void {
-    const { analytics, currency } = computeCurrentAnalytics();
+    if(currentView!=='analytics'||analyticsFrame)return;
+    analyticsFrame=requestAnimationFrame(()=>{
+      analyticsFrame=0;
+      if(currentView==='analytics')drawAnalyticsView();
+    });
+  }
+  const renderedReports=new WeakMap<JournalAnalytics,string>();
+  function drawAnalyticsView(): void {
+    const { analytics, currency, scoped } = computeCurrentAnalytics();
+    const goals=readReview(store.getActiveJournalId()).goals;
+    const stamp=JSON.stringify([goals,calYear,calMonth]);
+    if (renderedReports.get(analytics)===stamp) {
+      if (curveMode==='floating') renderEquityChart(analytics,currency);
+      dashboard.render(store.getActiveJournalId());
+      return;
+    }
     const af = analytics.activeFields;
     const showPips = af.pips !== false;
     const showRR = af.rr !== false;
@@ -1685,17 +1830,20 @@ function bootstrapJournalPage(): void {
 
     const statCards: HTMLElement[] = [
       buildAnalyticsStatCard(
+        'net',
         'Trading Net P&L',
         analytics.closedCount > 0 ? formatJournalPnl(analytics.netPnl, false, currency) : '—',
         `${analytics.returnPct !== null ? `TWR Return ${analytics.returnPct > 0 ? '+' : ''}${analytics.returnPct.toFixed(2)}% · ` : ''}${analytics.closedCount} closed · ${analytics.openCount} open`,
         analytics.netPnl > 0 ? 'pos' : analytics.netPnl < 0 ? 'neg' : '',
       ),
       buildAnalyticsStatCard(
+        'win',
         'Win Rate',
         analytics.winRatePct !== null ? `${analytics.winRatePct.toFixed(1)}%` : '—',
         `${analytics.winCount}W / ${analytics.lossCount}L / ${analytics.breakevenCount}BE`,
       ),
       buildAnalyticsStatCard(
+        'factor',
         'Profit Factor & Payoff',
         analytics.profitFactor === null
           ? '—'
@@ -1705,6 +1853,7 @@ function bootstrapJournalPage(): void {
         `Payoff ${analytics.payoffRatio !== null ? `${analytics.payoffRatio.toFixed(2)}x` : '—'} · Gross +${formatJournalPnl(analytics.grossProfit, true, currency).replace('+', '')}`,
       ),
       buildAnalyticsStatCard(
+        'expectancy',
         showRR ? 'Expectancy ($ & R)' : 'Expectancy ($)',
         analytics.expectancyUsd !== null ? formatJournalPnl(analytics.expectancyUsd, false, currency) : '—',
         showRR
@@ -1717,9 +1866,10 @@ function bootstrapJournalPage(): void {
     if (showPips) {
       statCards.push(
         buildAnalyticsStatCard(
-          'Forex Pips',
+          'pips',
+          (analytics.selectedPipGroup || 'Journal') + ' Pips',
           analytics.totalPips !== null
-            ? `${analytics.totalPips > 0 ? '+' : ''}${analytics.totalPips.toFixed(1)}p`
+            ? `${analytics.totalPips > 0 ? '+' : ''}${analytics.totalPips.toFixed(2)}p`
             : '—',
           `Avg ${analytics.avgPips !== null ? `${analytics.avgPips > 0 ? '+' : ''}${analytics.avgPips}p` : '—'} · Win ${analytics.avgWinPips ?? '—'}p / Loss ${analytics.avgLossPips ?? '—'}p`,
           (analytics.totalPips ?? 0) > 0 ? 'pos' : (analytics.totalPips ?? 0) < 0 ? 'neg' : '',
@@ -1729,11 +1879,13 @@ function bootstrapJournalPage(): void {
 
     statCards.push(
       buildAnalyticsStatCard(
+        'hold',
         'Avg Hold Time',
         formatHoldDuration(analytics.avgHoldMs),
         `Wins: ${formatHoldDuration(analytics.avgWinHoldMs)} · Losses: ${formatHoldDuration(analytics.avgLossHoldMs)}`,
       ),
       buildAnalyticsStatCard(
+        'averages',
         'Avg Win / Avg Loss',
         `${analytics.avgWin !== null ? formatJournalPnl(analytics.avgWin, true, currency) : '—'} / ${analytics.avgLoss !== null ? formatJournalPnl(analytics.avgLoss, true, currency) : '—'}`,
         analytics.bestTrade
@@ -1741,12 +1893,14 @@ function bootstrapJournalPage(): void {
           : '—',
       ),
       buildAnalyticsStatCard(
+        'drawdown',
         'Max Drawdown & Recovery',
         analytics.maxDrawdown > 0 ? formatJournalPnl(-analytics.maxDrawdown, false, currency) : '$0.00',
         `${analytics.maxDrawdownPct !== null ? `TWR DD -${analytics.maxDrawdownPct.toFixed(2)}% · ` : ''}Recovery: ${analytics.recoveryFactor === null ? '—' : analytics.recoveryFactor === Infinity ? '∞' : analytics.recoveryFactor.toFixed(2)}`,
         analytics.maxDrawdown > 0 ? 'neg' : '',
       ),
       buildAnalyticsStatCard(
+        'deposits',
         'Deposits & Transfers In',
         analytics.totalDeposits > 0
           ? `+${formatJournalPnl(analytics.totalDeposits, false, currency).replace(/^[+-]/, '')}`
@@ -1755,6 +1909,7 @@ function bootstrapJournalPage(): void {
         analytics.totalDeposits > 0 ? 'pos' : '',
       ),
       buildAnalyticsStatCard(
+        'withdrawals',
         'Withdrawals & Net Cashflow',
         analytics.netCashflow !== 0
           ? formatJournalPnl(analytics.netCashflow, false, currency)
@@ -1763,16 +1918,19 @@ function bootstrapJournalPage(): void {
         analytics.netCashflow > 0 ? 'pos' : analytics.netCashflow < 0 ? 'neg' : '',
       ),
       buildAnalyticsStatCard(
+        'ratios',
         'Sharpe / Sortino / SQN',
         `${analytics.sharpeRatio !== null ? analytics.sharpeRatio.toFixed(2) : '—'} / ${analytics.sortinoRatio !== null ? analytics.sortinoRatio.toFixed(2) : '—'}`,
         `Van Tharp SQN: ${analytics.sqn !== null ? analytics.sqn.toFixed(2) : '—'}`,
       ),
       buildAnalyticsStatCard(
+        'streaks',
         'Streaks & Green Days',
         analytics.greenDayPct !== null ? `${analytics.greenDayPct.toFixed(0)}% Green Days` : '—',
         `Max Win Streak: ${analytics.maxWinStreak} · Max Loss Streak: ${analytics.maxLossStreak}${analytics.currentStreak.count > 0 ? ` · Now ${analytics.currentStreak.count}${analytics.currentStreak.type === 'win' ? 'W' : 'L'}` : ''}`,
       ),
       buildAnalyticsStatCard(
+        'costs',
         showLots ? 'Volume & Trading Costs' : 'Trading Costs',
         showLots
           ? `${analytics.totalLots.toFixed(2)} Lots`
@@ -1782,6 +1940,7 @@ function bootstrapJournalPage(): void {
           : `Comm ${formatJournalPnl(analytics.totalCommission, false, currency)} · Swap ${formatJournalPnl(analytics.totalSwap, false, currency)}`,
       ),
       buildAnalyticsStatCard(
+        'review',
         'Discipline & Review',
         showRating
           ? analytics.avgRating !== null
@@ -1794,12 +1953,13 @@ function bootstrapJournalPage(): void {
           ? `Journaled: ${analytics.journaledRatePct !== null ? `${analytics.journaledRatePct.toFixed(0)}%` : '—'}${analytics.checklistAdherencePct !== null ? ` · Checklist ${analytics.checklistAdherencePct.toFixed(0)}%` : ''}`
           : analytics.checklistAdherencePct !== null
             ? `Checklist ${analytics.checklistAdherencePct.toFixed(0)}%`
-            : `${analytics.totalEntries} trade${analytics.totalEntries === 1 ? '' : 's'} reviewed`,
+            : `${analytics.totalEntries} total entries`,
       ),
     );
 
     ui.analyticsCards.innerHTML = '';
-    ui.analyticsCards.append(...statCards);
+    ui.analyticsCards.append(...statCards, ...buildInsightCards(analytics, currency),
+      ...reviewCards(scoped, analytics, currency, goals));
 
     renderEquityChart(analytics, currency);
     renderDailyPnlChart({
@@ -1814,7 +1974,10 @@ function bootstrapJournalPage(): void {
     renderHourlyBreakdown({ container: ui.hourlyChart, analytics, currency });
     renderCashflowsCard(analytics, currency);
 
+    pipUi.render(analytics);
     renderBreakdowns(analytics, currency, store.getActiveJournalId());
+    renderedReports.set(analytics,stamp);
+    dashboard.render(store.getActiveJournalId());
   }
 
   // ---------------- Import Modal ----------------
@@ -1847,9 +2010,16 @@ function bootstrapJournalPage(): void {
       return;
     }
 
-    const existing = store.getEntries();
-    for (const c of importCandidates) {
-      const already = existing.find((e) => e.source_trade_id === c.sourceTradeId);
+    const existing = new Map<string, JournalEntry>();
+    for (const entry of store.getEntries()) {
+      if (!existing.has(entry.source_trade_id)) existing.set(entry.source_trade_id, entry);
+    }
+    const candidates = importCandidates;
+    const zone = getDisplayTimeZone();
+    ui.importModalList.scrollTop = 0;
+    appendPagedRows(ui.importModalList, 'Import trades', candidates.length, index => {
+      const c = candidates[index];
+      const already = existing.get(c.sourceTradeId);
       const row = document.createElement('div');
       row.className = 'jp-import-row';
 
@@ -1867,7 +2037,7 @@ function bootstrapJournalPage(): void {
 
       const colMeta = document.createElement('div');
       colMeta.className = 'jp-import-row-sub';
-      colMeta.textContent = `${formatJournalDateTime(c.tradedAt, getDisplayTimeZone())} · ${c.reason}${c.comment ? ` · ${c.comment}` : ''}`;
+      colMeta.textContent = `${formatJournalDateTime(c.tradedAt, zone)} · ${c.reason}${c.comment ? ` · ${c.comment}` : ''}`;
 
       const left = document.createElement('div');
       left.className = 'jp-import-row-left';
@@ -1890,16 +2060,18 @@ function bootstrapJournalPage(): void {
           void selectEntry(already.id);
           return;
         }
-        void importCandidate(c);
+        void importCandidate(c).catch(reportSaveFailure);
       });
 
       right.append(pnl, btn);
       row.append(left, right);
-      ui.importModalList.appendChild(row);
-    }
+      return row;
+    });
   }
 
+  let importRevision = 0;
   async function refreshImportModal(): Promise<void> {
+    const revision = ++importRevision;
     importError = '';
     if (importTab === 'live_demo' || importTab === 'replay') {
       importLoading = false;
@@ -1915,13 +2087,23 @@ function bootstrapJournalPage(): void {
     try {
       const days = Number(ui.importDays.value || 30);
       const symFilter = ui.importSym.value.trim() || '*';
-      importCandidates = await fetchMt5ImportCandidates(days, symFilter);
+      const status = liveStatus;
+      if (!status?.connected) throw new Error('Connect a journal MT5 terminal first.');
+      const candidates = await fetchMt5ImportCandidates(days, symFilter, status);
+      if (revision !== importRevision) return;
+      if (status.journal_terminal !== liveStatus?.journal_terminal || deriveMt5AccountKey(status) !== deriveMt5AccountKey(liveStatus)) {
+        throw new Error('MT5 account changed. Refresh the trade list.');
+      }
+      importCandidates = candidates;
     } catch (err: any) {
+      if (revision !== importRevision) return;
       importCandidates = [];
       importError = err?.message || 'Connect MT5 to load live or historical broker trades.';
     } finally {
-      importLoading = false;
-      renderImportModalList();
+      if (revision === importRevision) {
+        importLoading = false;
+        renderImportModalList();
+      }
     }
   }
 
@@ -1931,20 +2113,27 @@ function bootstrapJournalPage(): void {
   }
 
   function closeImportModal(): void {
+    importRevision++;
+    importCandidates = [];
+    ui.importModalList.replaceChildren();
     ui.importModal.classList.add('hidden');
   }
 
   async function importCandidate(c: ImportableTradeCandidate): Promise<void> {
+    const jid = store.getActiveJournalId();
     if (isDirty && hasActiveContent()) {
-      await saveActiveEntry({ explicit: false });
+      if (!await saveActiveEntry()) return;
     }
+    if (jid !== store.getActiveJournalId() || (c.source === 'mt5' && !liveStatus?.connected)) return;
     const { accountKey, currency } = getEffectiveAccountState();
+    const version=editVersion;
     const saved = await store.saveEntry(
       candidateToJournalPayload(c, {
         accountKey: c.source === 'mt5' ? accountKey : '',
         accountCurrency: currency,
       }),
     );
+    if (jid!==store.getActiveJournalId() || version!==editVersion) return;
     closeImportModal();
     setView('journal');
     store.setUiPrefs({ activeEntryId: saved.id });
@@ -1980,19 +2169,6 @@ function bootstrapJournalPage(): void {
   ui.importModalClose.addEventListener('click', closeImportModal);
   ui.importModal.addEventListener('click', (ev) => {
     if (ev.target === ui.importModal) closeImportModal();
-  });
-
-  ui.scopeActiveBtn.addEventListener('click', () => {
-    accountScope = 'active';
-    syncAccountBarUI();
-    renderEntriesSidebar();
-    if (currentView === 'analytics') renderAnalyticsView();
-  });
-  ui.scopeAllBtn.addEventListener('click', () => {
-    accountScope = 'all';
-    syncAccountBarUI();
-    renderEntriesSidebar();
-    if (currentView === 'analytics') renderAnalyticsView();
   });
 
   ui.syncNowBtn.addEventListener('click', () => {
@@ -2045,7 +2221,7 @@ function bootstrapJournalPage(): void {
     const btn = (ev.target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-curve-mode]');
     if (!btn) return;
     const next = btn.dataset.curveMode as CurveMode;
-    if (next === 'pnl' || next === 'balance' || next === 'twr') {
+    if (next === 'pnl' || next === 'balance' || next === 'twr' || next === 'floating') {
       curveMode = next;
       const { analytics, currency } = computeCurrentAnalytics();
       renderEquityChart(analytics, currency);
@@ -2182,13 +2358,10 @@ function bootstrapJournalPage(): void {
     }
     const tz = getDisplayTimeZone();
     const startLabel =
-      accountScope === 'all'
-        ? 'all-accounts'
-        : typeof config?.start_date_ms === 'number'
-          ? toLocalDateInputValue(config.start_date_ms, tz)
-          : 'all';
+      typeof config?.start_date_ms === 'number'
+        ? toLocalDateInputValue(config.start_date_ms, tz)
+        : 'all';
     const endLabel =
-      accountScope === 'active' &&
       config?.end_mode === 'custom' &&
       typeof config.end_date_ms === 'number'
         ? toLocalDateInputValue(config.end_date_ms, tz)
@@ -2215,9 +2388,11 @@ function bootstrapJournalPage(): void {
     showAppToast('Exported Trade Journal JSON', 'success', 1400);
   });
 
+  let searchTimer=0;
   ui.searchInput.addEventListener('input', () => {
     searchQuery = ui.searchInput.value;
-    renderEntriesSidebar();
+    clearTimeout(searchTimer);
+    searchTimer=window.setTimeout(renderEntriesSidebar,100);
   });
   ui.filterOutcome.addEventListener('change', () => {
     filterOutcome = (ui.filterOutcome.value as 'all' | JournalOutcome) || 'all';
@@ -2350,17 +2525,11 @@ function bootstrapJournalPage(): void {
         rrManuallyEdited = false;
         maybeAutoUpdateRRAndPips({ forceRR: true });
       } else if (field === ui.symbolInput) {
-        activeDigits = null;
+        const recent = store.getEntries().find(e => e.symbol === ui.symbolInput.value.trim());
+        activeDigits = recent?.digits ?? null;
+        activePipRule = recent?.pip_rule;
         pipsManuallyEdited = false;
         maybeAutoUpdateRRAndPips({ forcePips: true });
-        const sym = ui.symbolInput.value.trim();
-        if (sym) {
-          requestJournalSymbolSpec(sym, (d) => {
-            if (ui.symbolInput.value.trim().toUpperCase() !== sym.toUpperCase()) return;
-            activeDigits = d;
-            maybeAutoUpdateRRAndPips({ forcePips: !pipsManuallyEdited });
-          });
-        }
       } else if (
         field === ui.entryInput ||
         field === ui.exitInput ||
@@ -2402,7 +2571,7 @@ function bootstrapJournalPage(): void {
     });
   });
 
-  ui.duplicateBtn.addEventListener('click', () => void duplicateActiveEntry());
+  ui.duplicateBtn.addEventListener('click', () => void duplicateActiveEntry().catch(reportSaveFailure));
   ui.saveBtn.addEventListener('click', () => void saveActiveEntry({ explicit: true }));
   ui.deleteBtn.addEventListener('click', requestDeleteEntry);
   ui.deleteConfirmYes.addEventListener('click', () => {
@@ -2493,7 +2662,7 @@ function bootstrapJournalPage(): void {
     cancelBtn: ui.journalCancelBtn,
     beforeSwitchOrMutate: async () => {
       if (isDirty && hasActiveContent()) {
-        await saveActiveEntry({ explicit: false });
+        if (!await saveActiveEntry()) throw Error('Save your latest changes before switching.');
       }
     },
     onAfterJournalChange: () => {
@@ -2510,7 +2679,7 @@ function bootstrapJournalPage(): void {
       selectedDateKey = null;
       activeEntryId = store.getUiPrefs().activeEntryId;
       isDirty = false;
-      const scoped = getScopedEntries();
+      const scoped = getScopedEntries(true);
       const current = activeEntryId
         ? scoped.find((e) => e.id === activeEntryId) ?? scoped[0] ?? null
         : scoped[0] ?? null;
@@ -2529,27 +2698,29 @@ function bootstrapJournalPage(): void {
     bookControls.sync();
     syncAccountBarUI();
     syncFieldSettingsUI();
-    if (reason === 'journals') {
-      const scoped = getScopedEntries();
+    if (reason === 'journals' && editorJournal===store.getActiveJournalId()) {
+      // Registry refreshes and renames must not replace the in-progress editor.
+      renderEntriesSidebar();
+      if (currentView==='analytics')renderAnalyticsView();
+    } else if (editorJournal!==store.getActiveJournalId()) {
+      const scoped = getScopedEntries(true);
       activeEntryId = store.getUiPrefs().activeEntryId;
       isDirty = false;
       const current = activeEntryId
         ? scoped.find((e) => e.id === activeEntryId) ?? scoped[0] ?? null
         : scoped[0] ?? null;
       loadEntryIntoWorkspace(current);
-      customFieldsWidget.setKnownKeys(
-        collectKnownCustomFieldKeys(store.getEntries(), store.getSettings().custom_field_defs),
-      );
+      customFieldsWidget.setKnownKeys(knownFieldKeys());
       if (currentView === 'analytics') {
         renderAnalyticsView();
       }
     } else if (reason === 'sync' || reason === 'external' || reason === 'mt5_sync') {
-      const scoped = getScopedEntries();
-      if (!isDirty) {
+      const scoped = getScopedEntries(true);
+      if (!isDirty && !newEntryRequested) {
         const current = activeEntryId
           ? scoped.find((e) => e.id === activeEntryId) ?? scoped[0] ?? null
           : scoped[0] ?? null;
-        if (current || activeEntryId) {
+        if (current !== editorRecord || (!current && activeEntryId)) {
           loadEntryIntoWorkspace(current);
         } else {
           renderEntriesSidebar();
@@ -2557,28 +2728,38 @@ function bootstrapJournalPage(): void {
       } else {
         renderEntriesSidebar();
       }
-      customFieldsWidget.setKnownKeys(
-        collectKnownCustomFieldKeys(store.getEntries(), store.getSettings().custom_field_defs),
-      );
+      customFieldsWidget.setKnownKeys(knownFieldKeys());
       if (currentView === 'analytics') {
         renderAnalyticsView();
       }
     } else if (reason === 'settings') {
+      if (!pipsManuallyEdited) {
+        const next = computeTradePips({
+          symbol: ui.symbolInput.value, side: activeSide,
+          entry_price: parseOptionalNumber(ui.entryInput.value), exit_price: parseOptionalNumber(ui.exitInput.value),
+          pip_rule: activePipRule, overrides: store.getSettings().pip_overrides,
+        });
+        if (document.activeElement !== ui.pipsInput) ui.pipsInput.value = next == null ? '' : String(next);
+        lastAutoPips = next;
+      }
+      refreshDynamicPlaceholders();
       renderEntriesSidebar();
       if (currentView === 'analytics') {
         renderAnalyticsView();
       }
     } else {
-      customFieldsWidget.setKnownKeys(
-        collectKnownCustomFieldKeys(store.getEntries(), store.getSettings().custom_field_defs),
-      );
+      customFieldsWidget.setKnownKeys(knownFieldKeys());
       renderEntriesSidebar();
       syncStatusUI();
     }
   });
 
   syncAccountBarUI();
-  const initialScoped = getScopedEntries();
+  initJournalAI(store, () => activeEntryId ? store.getEntry(activeEntryId) : null, () => {
+    const { scoped, analytics, currency } = computeCurrentAnalytics(false);
+    return journalContext(store, scoped, analytics, currency, getDisplayTimeZone());
+  });
+  const initialScoped = getScopedEntries(true);
   const initialEntry = activeEntryId
     ? initialScoped.find((e) => e.id === activeEntryId) ?? initialScoped[0] ?? null
     : initialScoped[0] ?? null;

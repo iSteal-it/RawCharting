@@ -1,5 +1,4 @@
 import {
-  api,
   type JournalCustomFieldDef,
   type JournalCustomFieldType,
   type JournalEntry,
@@ -13,69 +12,16 @@ import {
   sanitizeJournalCustomFields,
   type JournalStore,
 } from './journalStore';
-import {
-  getBrokerSymbolSpec,
-  normalizeBrokerSymbol,
-  setBrokerSymbolSpec,
-  setBrokerSymbolSpecs,
-} from './replayBrokerSpecs';
-
-let prefetchSpecsPromise: Promise<void> | null = null;
-const requestedSymbolSpecs = new Set<string>();
-
-export function prefetchJournalBrokerSpecs(symbols?: ReadonlyArray<string>): void {
-  if (prefetchSpecsPromise) return;
-  const cleanList = Array.from(
-    new Set((symbols ?? []).map((s) => s.trim()).filter(Boolean)),
-  ).slice(0, 60);
-  prefetchSpecsPromise = api
-    .getSymbolSpecs(cleanList.length > 0 ? cleanList : undefined)
-    .then((res) => {
-      if (res?.specs) {
-        setBrokerSymbolSpecs(res.specs);
-      }
-    })
-    .catch(() => {
-      prefetchSpecsPromise = null;
-    });
-}
-
-export function requestJournalSymbolSpec(
-  symbol: string,
-  onResolved: (digits: number) => void,
-): void {
-  const raw = symbol.trim();
-  if (!raw) return;
-  const cached = getBrokerSymbolSpec(raw);
-  if (cached) {
-    onResolved(cached.digits);
-    return;
-  }
-  const norm = normalizeBrokerSymbol(raw);
-  if (!norm || requestedSymbolSpecs.has(norm)) return;
-  requestedSymbolSpecs.add(norm);
-  void api
-    .getSymbolSpec(raw)
-    .then((spec) => {
-      if (spec) {
-        setBrokerSymbolSpec(spec);
-        onResolved(spec.digits);
-      }
-    })
-    .catch(() => {
-      // Allow retry if terminal reconnects later
-      requestedSymbolSpecs.delete(norm);
-    });
-}
+import { pipRule, type PipOverrides } from './journalPips';
 
 export function findRecentPriceForSymbol(
   entries: ReadonlyArray<Pick<JournalEntry, 'symbol' | 'entry_price' | 'exit_price'>>,
   symbol: string,
 ): number | null {
-  const norm = normalizeBrokerSymbol(symbol);
+  const norm = symbol.trim();
   if (!norm) return null;
   for (const e of entries) {
-    if (normalizeBrokerSymbol(e.symbol) !== norm) continue;
+    if (e.symbol !== norm) continue;
     if (typeof e.entry_price === 'number' && Number.isFinite(e.entry_price) && e.entry_price > 0) {
       return e.entry_price;
     }
@@ -87,6 +33,8 @@ export function findRecentPriceForSymbol(
 }
 
 export function applyDynamicPricePlaceholders(opts: {
+  overrides?: PipOverrides;
+  ruleHint?: string;
   symbol: string;
   side: JournalSide;
   digits: number | null;
@@ -103,7 +51,9 @@ export function applyDynamicPricePlaceholders(opts: {
   const slVal = parseOptionalNumber(opts.slInput.value);
   const recentSymbolPrice = findRecentPriceForSymbol(opts.entries, opts.symbol);
 
+  const rule = pipRule(opts.symbol, opts.overrides, opts.ruleHint);
   const hints = computeJournalPricePlaceholders({
+    pipSize: rule?.size,
     symbol: opts.symbol,
     side: opts.side,
     digits: opts.digits,
@@ -123,16 +73,10 @@ export function applyDynamicPricePlaceholders(opts: {
     ((opts.side === 'BUY' && slVal >= entryVal) || (opts.side === 'SELL' && slVal <= entryVal));
 
   opts.rrInput.placeholder = slPastEntry ? 'BE/trailed' : hints.rr;
-  opts.pipsInput.placeholder =
-    hints.pipsUnitLabel === 'Points'
-      ? 'Auto pts'
-      : hints.pipsUnitLabel === 'Ticks'
-        ? 'Auto ticks'
-        : 'Auto';
-
   opts.slInput.title = `Stop Loss (e.g. ${hints.sl}) — edit anytime if you moved SL during the trade to recalculate R:R`;
   opts.tpInput.title = `Take Profit (e.g. ${hints.tp})`;
-  opts.pipsInput.title = hints.specSummary;
+  opts.pipsInput.placeholder = rule ? 'Auto' : '—';
+  opts.pipsInput.title = rule ? `${rule.group} · 1 journal pip = ${rule.size}` : 'Set a size in Pip settings';
   opts.rrInput.title =
     'Realized R:R based on SL and Close (Exit) price (uses TP when trade has no Exit price)';
 }

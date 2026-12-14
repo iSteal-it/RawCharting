@@ -1,9 +1,15 @@
+import { appendPagedRows } from './journalPager';
 import './styles.css';
 import './workspace.css';
 import './controls.css';
 import './assistant.css';
 import './panels.css';
 import { initPanels, placeMenu } from './panels';
+import { initTradingDesk } from './tradingDesk';
+import { copyBrokerControls } from './brokerControls';
+import { economicCalendar } from './economicCalendar';
+import { applyPriceStyle, initGrid, startLinkedPane } from './chartGrid';
+import { installPositionPlacement } from './chartPlacement';
 import { initWorkspace } from './workspace';
 import {
   Vela,
@@ -17,6 +23,7 @@ import {
   type VelaTheme,
 } from '@luxalgo/vela';
 import { ChartContextMenu, normalizeTimezone } from '@luxalgo/vela/widget';
+import { initPriceAlerts } from './priceAlerts';
 import { ensureUIHost } from '@luxalgo/vela/ui';
 import { initAIAssistant, type AIAssistantHandle } from './aiAssistant';
 import { flashButtonConfirm, initGlobalButtonFeedback, showAppToast } from './buttonFeedback';
@@ -42,6 +49,7 @@ import {
 } from './mt5TradeHistory';
 import {
   LIVE_TRADES_LAYER_ID,
+  BROKER_TRADES_LAYER_ID,
   REPLAY_TRADES_LAYER_ID,
   registerReplayTradeOverlayLayer,
 } from './replayTradeOverlay';
@@ -100,7 +108,7 @@ const LOCAL_NOTES_TOOLBOX_OPEN_KEY = 'rawcharting.notes.toolboxOpen.v1';
 const LOCAL_JOURNAL_TOOLBOX_OPEN_KEY = 'rawcharting.journal.toolboxOpen.v1';
 const LOCAL_LIVE_DEMO_ENABLED_KEY = 'rawcharting.liveDemo.enabled.v1';
 const LOCAL_TRADE_HISTORY_ENABLED_KEY = 'rawcharting.tradeHistory.enabled.v1';
-type RightPanelKind = 'watchlist' | 'news' | 'gemini';
+type RightPanelKind = 'watchlist' | 'news' | 'alerts' | 'calendar' | 'gemini';
 
 interface LocalCustomPrefs {
   theme?: 'light' | 'dark';
@@ -168,6 +176,7 @@ const el = {
   redoDrawingBtn: byId<HTMLButtonElement>('redo-drawing-btn'),
   toggleDrawingsBtn: byId<HTMLButtonElement>('toggle-drawings-btn'),
   clearDrawingsBtn: byId<HTMLButtonElement>('clear-drawings-btn'),
+  clearDrawingsOnlyBtn: byId<HTMLButtonElement>('clear-drawings-only-btn'),
   themeToggleBtn: byId<HTMLButtonElement>('theme-toggle-btn'),
   themeIconSun: byId<SVGElement>('theme-icon-sun'),
   themeIconMoon: byId<SVGElement>('theme-icon-moon'),
@@ -223,6 +232,7 @@ const el = {
   watchlistPanel: byId<HTMLElement>('watchlist-panel'),
   railWatchlistBtn: byId<HTMLButtonElement>('rail-watchlist-btn'),
   railNewsBtn: byId<HTMLButtonElement>('rail-news-btn'),
+  railAlertsBtn: byId<HTMLButtonElement>('rail-alerts-btn'),
   railGeminiBtn: byId<HTMLButtonElement>('rail-gemini-btn'),
   railNotesBtn: byId<HTMLButtonElement>('rail-notes-btn'),
   railJournalBtn: byId<HTMLButtonElement>('rail-journal-btn'),
@@ -478,6 +488,7 @@ async function bootstrap() {
 
   registerReplayTradeOverlayLayer(REPLAY_TRADES_LAYER_ID);
   registerReplayTradeOverlayLayer(LIVE_TRADES_LAYER_ID);
+  registerReplayTradeOverlayLayer(BROKER_TRADES_LAYER_ID);
   registerMt5TradeHistoryLayer();
   ensureChartNoteCoordLayer();
 
@@ -494,6 +505,7 @@ async function bootstrap() {
       clearOnSymbolChange: true,
     },
   });
+  let grid:ReturnType<typeof initGrid> | undefined;
 
   if (!savedChartConfig) {
     chart.renderer.applyConfig({
@@ -525,6 +537,7 @@ async function bootstrap() {
   // Ensure the Top-Left TradingView-style Live Demo quick order bar lives inside #chart-container
   // so it inherits --vela-toolbar-gutter and --ohlc-statusline-height directly.
   el.chartContainer.appendChild(el.liveQuickTrade);
+  copyBrokerControls();
 
   // Remove bottom-left Vela branding mark
   chart.renderer.set('attribution', false);
@@ -568,11 +581,13 @@ async function bootstrap() {
   let aiHandle: AIAssistantHandle | null = null;
   let notesPanel: NotesPanelHandle | null = null;
   let journalPanel: JournalPanelHandle | null = null;
+  let journalReady = false;
   let journalStore: JournalStore | null = null;
   let chartNoteOverlay: ChartNoteOverlayHandle | null = null;
   let updateManager: UpdateManagerHandle | null = null;
   let replayTrading: ReplayTradingController | null = null;
   let liveTrading: ReplayTradingController | null = null;
+  let desk: ReturnType<typeof initTradingDesk> | undefined;
   let mt5TradeHistory: Mt5TradeHistoryController | null = null;
   let liveDemoEnabled = (() => {
     try {
@@ -802,7 +817,6 @@ async function bootstrap() {
 
       mt5TradeHistory?.onAccountChanged();
       mt5TradeHistory?.onBarsUpdated();
-      journalPanel?.onAccountChanged();
       const label = res.status.broker_name || term.broker_name || 'MT5';
       showAppToast(`Connected to ${label}${res.status.server ? ` (${res.status.server})` : ''}`);
     } catch (err: any) {
@@ -821,6 +835,7 @@ async function bootstrap() {
     const prevLogin = latestMt5Status?.account_login ?? null;
     const prevServer = latestMt5Status?.server ?? null;
     latestMt5Status = status;
+    desk?.sync();
 
     if (status.connected) {
       const broker = status.broker_name?.trim() || 'MT5';
@@ -881,7 +896,6 @@ async function bootstrap() {
       prevServer !== (status.server ?? null)
     ) {
       mt5TradeHistory?.onAccountChanged();
-      journalPanel?.onAccountChanged();
     }
   }
 
@@ -962,6 +976,7 @@ async function bootstrap() {
   }
 
   ohlcStatusline = createOhlcStatusline({
+    visibilityKey: 'rawcharting.statusLine.visible',
     container: el.chartContainer,
     chart,
     getMarket: () => ({
@@ -973,6 +988,7 @@ async function bootstrap() {
     getStatus: () => latestMt5Status,
     getLatestRawBar: () => liveBridge.getLatestBar(activeSymbol, activeTf),
     extraShiftEl: el.liveQuickTrade,
+    brokerShiftEl: byId<HTMLElement>('broker-quick'),
   });
 
   liveBridge.onSymbolMeta((sym) => {
@@ -1234,19 +1250,7 @@ async function bootstrap() {
   }
 
   function applyChartStyleChoice(choice: string) {
-    if (choice === 'hollow') {
-      chart.renderer.applyConfig({
-        candles: { bodyVisible: false, borderVisible: true },
-      });
-      chart.renderer.set('priceStyle', 'candles');
-    } else if (choice === 'candles') {
-      chart.renderer.applyConfig({
-        candles: { bodyVisible: true },
-      });
-      chart.renderer.set('priceStyle', 'candles');
-    } else {
-      chart.renderer.set('priceStyle', choice);
-    }
+    applyPriceStyle(chart, choice);
     syncChartStyleUI();
     scheduleConfigPersist();
     chart.renderer.focus();
@@ -1334,6 +1338,7 @@ async function bootstrap() {
 
     const resolvedZone = normalizeTimezone(resolveDisplayTimezone(activeTimezoneChoice));
     lastAppliedRendererZone = resolvedZone;
+    grid?.sync();
 
     if (!opts?.fromRenderer) {
       restoringConfig = true;
@@ -1393,6 +1398,13 @@ async function bootstrap() {
     if (!restoringConfig) scheduleConfigPersist();
   });
 
+  const alerts = initPriceAlerts(liveBridge, () => activeSymbol, () => setRightPanel(null),
+    message => showAppToast(message, 'warn'), el.chartContainer);
+  const unregisterAlertAction = registerWidgetAction({
+    id: 'price-alert', target: 'context:body', label: 'Add price alert', icon: 'bell', order: -100,
+    when: ({ pointer }) => pointer?.paneKind !== 'study',
+    run: ({ pointer }) => alerts.create(pointer?.price ?? undefined),
+  });
   const contextMenu = new ChartContextMenu(el.chartContainer, {
     resetView: () => resetChartView(),
     timezone: () => activeTimezoneChoice,
@@ -1422,6 +1434,8 @@ async function bootstrap() {
     }
 
     activeSymbol = cleanSym;
+    desk?.sync();
+    alerts.markers.refresh();
     activeTf = cleanTf;
     const nextBars = initialBarsForTimeframe(activeTf);
     resetHistoryPaginationState(nextBars);
@@ -1573,7 +1587,6 @@ async function bootstrap() {
 
       const loadedCards = [...cardsRes.cards];
       if (legacyNotes.length > 0) {
-        let serverNotesCache: Array<{ id: string; title: string; content_html: string }> | null = null;
         for (const legacy of legacyNotes) {
           if (legacy.id && loadedCards.some((card) => card.id === legacy.id)) continue;
           const anchor = Array.isArray(legacy.anchors) ? legacy.anchors[0] : null;
@@ -1582,14 +1595,9 @@ async function bootstrap() {
           const noteId = typeof legacyProps.noteId === 'string' ? legacyProps.noteId : '';
           let linkedNote = noteId ? notesPanel?.getNoteContent(noteId) : null;
           if (!linkedNote && noteId) {
-            if (!serverNotesCache) {
-              serverNotesCache = (await api.getNotes().catch(() => null))?.notes ?? [];
-              if (seq !== symbolLoadSeq) return;
-            }
-            const found = serverNotesCache.find((n) => n.id === noteId);
-            if (found) {
-              linkedNote = { title: found.title, contentHtml: found.content_html };
-            }
+            const found = (await api.getNoteBodies([noteId]).catch(() => null))?.notes.find(n => n.id === noteId);
+            if (seq !== symbolLoadSeq) return;
+            if (found) linkedNote = { title: found.title, contentHtml: found.content_html };
           }
           const title = linkedNote?.title ?? (typeof legacyProps.title === 'string' ? legacyProps.title : '');
           let contentHtml = linkedNote?.contentHtml ?? '';
@@ -1621,6 +1629,7 @@ async function bootstrap() {
       chartNoteOverlay?.setVisible(!drawingsHidden);
       chartNoteOverlay?.loadCards(loadedCards);
       annotationsReady = true;
+      grid?.mirror();
     } catch {
       if (seq !== symbolLoadSeq) return;
       chart.drawings.fromJSON({ version: 1, drawings: [] });
@@ -1727,16 +1736,18 @@ async function bootstrap() {
     showAppToast(drawingsHidden ? 'Drawings hidden' : 'Drawings shown');
   });
 
-  function clearAllDrawings(feedbackBtn: HTMLButtonElement) {
+  function clearAllDrawings(feedbackBtn: HTMLButtonElement, scope: 'drawings' | 'drawings-and-notes') {
     if (!annotationsReady) {
       showAppToast('Still loading symbol data — try again in a moment');
       return;
     }
     const targetSym = stripProviderPrefix(chart.market.symbol || activeSymbol);
-    const hasDrawings = chart.drawings.all().length > 0;
-    const hasChartNotes = (chartNoteOverlay?.getCards().length ?? 0) > 0;
+    const hadPaneDrawings = grid?.clearPanes();
+    const hasDrawings = chart.drawings.all().length > 0 || hadPaneDrawings;
+    const includeNotes = scope === 'drawings-and-notes';
+    const hasChartNotes = includeNotes && (chartNoteOverlay?.getCards().length ?? 0) > 0;
     if (!hasDrawings && !hasChartNotes) {
-      showAppToast('No drawings or chart notes to clear');
+      showAppToast(includeNotes ? 'No drawings or chart notes to clear' : 'No drawings to clear');
       return;
     }
     if (hasDrawings) {
@@ -1748,7 +1759,7 @@ async function bootstrap() {
       flushChartNotesSave(targetSym);
     }
     syncDrawingHistoryButtons();
-    chartNoteOverlay?.setVisible(!drawingsHidden);
+    if (includeNotes) chartNoteOverlay?.setVisible(!drawingsHidden);
     flashButtonConfirm(feedbackBtn);
     showAppToast(
       hasDrawings && hasChartNotes
@@ -1761,7 +1772,10 @@ async function bootstrap() {
   }
 
   el.clearDrawingsBtn.addEventListener('click', () => {
-    clearAllDrawings(el.clearDrawingsBtn);
+    clearAllDrawings(el.clearDrawingsBtn, 'drawings-and-notes');
+  });
+  el.clearDrawingsOnlyBtn.addEventListener('click', () => {
+    clearAllDrawings(el.clearDrawingsOnlyBtn, 'drawings');
   });
 
   // ---------------- Chart Navigation & Reset View ----------------
@@ -1843,7 +1857,7 @@ async function bootstrap() {
   let activeRightPanel: RightPanelKind | null = (() => {
     try {
       const saved = localStorage.getItem(LOCAL_RIGHT_PANEL_KEY);
-      if (saved === 'watchlist' || saved === 'news' || saved === 'gemini') return saved;
+      if (saved === 'watchlist' || saved === 'news' || saved === 'alerts' || saved === 'calendar' || saved === 'gemini') return saved;
       if (saved === 'none') return null;
     } catch {
       // ignore storage errors
@@ -1900,6 +1914,7 @@ async function bootstrap() {
 
   function setJournalToolboxOpen(open: boolean, persist = true) {
     journalToolboxOpen = open;
+    if (open && journalReady && !journalPanel) mountJournal();
     if (open) bringToolboxToFront('journal');
     journalPanel?.setOpen(open);
     el.railJournalBtn.classList.toggle('active', open);
@@ -1913,6 +1928,9 @@ async function bootstrap() {
     }
   }
 
+  const calendarButton = byId<HTMLButtonElement>('rail-calendar-btn');
+  const calendar = economicCalendar(() => setRightPanel(null));
+  calendarButton.onclick = () => setRightPanel(activeRightPanel === 'calendar' ? null : 'calendar');
   function setRightPanel(next: RightPanelKind | null, persist = true) {
     activeRightPanel = next;
     watchlistOpen = next === 'watchlist';
@@ -1921,13 +1939,18 @@ async function bootstrap() {
       watchlistPanel?.closePopovers();
     }
     watchlistPanel?.setOpen(next === 'watchlist');
+    if (watchlistOpen) desk?.sync();
     newsPanel?.setOpen(next === 'news', persist);
+    alerts.setOpen(next === 'alerts');
+    calendar(next === 'calendar');
     aiHandle?.setOpen(next === 'gemini', persist);
     syncBackgroundSubscriptions();
 
     const railMap: Array<[HTMLButtonElement, RightPanelKind]> = [
       [el.railWatchlistBtn, 'watchlist'],
       [el.railNewsBtn, 'news'],
+      [el.railAlertsBtn, 'alerts'],
+      [calendarButton, 'calendar'],
       [el.railGeminiBtn, 'gemini'],
     ];
     for (const [btn, kind] of railMap) {
@@ -1958,6 +1981,9 @@ async function bootstrap() {
   el.railWatchlistBtn.addEventListener('click', () => {
     setRightPanel(activeRightPanel === 'watchlist' ? null : 'watchlist', true);
   });
+  el.railAlertsBtn.addEventListener('click', () => {
+    setRightPanel(activeRightPanel === 'alerts' ? null : 'alerts');
+  });
   el.railNewsBtn.addEventListener('click', () => {
     setRightPanel(activeRightPanel === 'news' ? null : 'news', true);
   });
@@ -1973,16 +1999,26 @@ async function bootstrap() {
 
   // ---------------- Symbol Picker Modal ----------------
   let symSearchTimer: number | null = null;
+  let symbolSearchVersion = 0;
+  function invalidateSymbolSearch() {
+    if (symSearchTimer !== null) clearTimeout(symSearchTimer);
+    el.symbolSearchList.replaceChildren();
+    el.symbolSearchMeta.textContent = 'Searching…';
+    return ++symbolSearchVersion;
+  }
   let pendingSymbolPick: ((symbol: string) => void) | null = null;
 
-  async function populateSymbolModal(query: string) {
+  async function populateSymbolModal(query: string, version: number) {
     try {
       const res = await api.getSymbols(query);
+      if (version !== symbolSearchVersion) return;
       el.symbolSearchMeta.textContent = query
         ? `${activeBrokerLabel()} symbol search (${res.symbols.length} matches)`
         : `Market Watch symbols (${res.symbols.length})`;
       el.symbolSearchList.innerHTML = '';
-      for (const s of res.symbols) {
+      el.symbolSearchList.scrollTop = 0;
+      appendPagedRows(el.symbolSearchList, 'Symbols', res.symbols.length, i => {
+        const s = res.symbols[i];
         liveBridge.setDigits(s.name, s.digits);
         liveBridge.setDescription(s.name, s.description);
         const row = document.createElement('div');
@@ -2011,9 +2047,10 @@ async function bootstrap() {
             void switchMarket(s.name, activeTf);
           }
         });
-        el.symbolSearchList.appendChild(row);
-      }
+        return row;
+      });
     } catch (err: any) {
+      if (version !== symbolSearchVersion) return;
       el.symbolSearchMeta.textContent = err?.message || 'Unable to load symbols';
       el.symbolSearchList.innerHTML = '';
     }
@@ -2024,11 +2061,12 @@ async function bootstrap() {
     tzPicker?.close();
     el.symbolModal.classList.remove('hidden');
     el.symbolSearchInput.value = initialQuery;
-    void populateSymbolModal(initialQuery);
+    void populateSymbolModal(initialQuery, invalidateSymbolSearch());
     el.symbolSearchInput.focus();
   }
 
   function closeSymbolModal() {
+    invalidateSymbolSearch();
     pendingSymbolPick = null;
     el.symbolModal.classList.add('hidden');
   }
@@ -2048,9 +2086,9 @@ async function bootstrap() {
   });
 
   el.symbolSearchInput.addEventListener('input', () => {
-    if (symSearchTimer !== null) clearTimeout(symSearchTimer);
+    const version = invalidateSymbolSearch();
     const q = el.symbolSearchInput.value.trim();
-    symSearchTimer = window.setTimeout(() => void populateSymbolModal(q), 150);
+    symSearchTimer = window.setTimeout(() => void populateSymbolModal(q, version), 150);
   });
 
   // ---------------- Custom Pine Script Indicators ----------------
@@ -2258,7 +2296,8 @@ async function bootstrap() {
 
   function renderSavedIndicators() {
     el.indSavedList.innerHTML = '';
-    for (const ind of savedIndicators) {
+    appendPagedRows(el.indSavedList, 'Saved indicators', savedIndicators.length, i => {
+      const ind = savedIndicators[i];
       const onChart = activeHandles.has(ind.id);
       const item = document.createElement('div');
       item.className = `ind-item${editingIndicatorId === ind.id ? ' editing' : ''}`;
@@ -2349,8 +2388,8 @@ async function bootstrap() {
       actions.appendChild(delBtn);
 
       item.append(top, actions);
-      el.indSavedList.appendChild(item);
-    }
+      return item;
+    }, savedIndicators.findIndex(ind => ind.id === editingIndicatorId));
   }
 
   async function saveIndicatorFromEditor(andApply: boolean) {
@@ -2725,6 +2764,7 @@ async function bootstrap() {
   }
 
   function syncLiveDemoToggleUI() {
+    if (desk?.selected()) return;
     el.liveDemoToggleBtn.classList.toggle('active', liveDemoEnabled);
     el.liveDemoToggleBtn.setAttribute('aria-pressed', String(liveDemoEnabled));
     const snap = liveTrading?.getSnapshot();
@@ -2745,6 +2785,7 @@ async function bootstrap() {
     const isForwardOpen = replaySuspendedCursorTime !== null;
     const visible = isPicking || isForwardOpen || state.active;
     el.replayBar.classList.toggle('hidden', !visible);
+    desk?.sync();
     el.replayToggleBtn.classList.toggle('active', visible);
     el.replayBar.classList.toggle('is-forward', replayArmMode === 'forward');
 
@@ -2866,7 +2907,14 @@ async function bootstrap() {
     onQuickTradeLayoutChange: () => {
       ohlcStatusline?.refreshLayout();
     },
-    onAccountChange: () => {
+    onAccountChange: snap => {
+      desk?.syncDemoLines();
+      const orders = liveTrading?.simulator.pendingOrders() ?? [];
+      if (!desk?.selected()) watchlistPanel?.setTradeActivity(snap.openPositions, orders);
+      liveBridge.setDemoSymbols(liveDemoEnabled ? [
+        ...snap.openPositions.map(p=>p.symbol),
+        ...orders.map(o=>o.symbol),
+      ] : []);
       syncLiveDemoToggleUI();
       ohlcStatusline?.refreshLayout();
     },
@@ -2912,7 +2960,31 @@ async function bootstrap() {
     );
   });
 
+  desk = initTradingDesk({
+    watchlistOpen: () => watchlistOpen,
+    onBrokerActivity: data => watchlistPanel?.setTradeActivity(
+      data?.positions.map(row => ({symbol:String(row[1]),side:String(row[2])})) ?? [],
+      data?.orders.map(row => ({symbol:String(row[1])})) ?? [],
+    ),
+    refreshLayout: () => ohlcStatusline?.refreshLayout(),
+    digits: () => liveBridge.hasDigits(activeSymbol) ? liveBridge.getDigits(activeSymbol) : undefined,
+    demo: liveTrading, demoActive: () => liveDemoEnabled && !isReplayModeVisible(),
+    status: () => latestMt5Status,
+    symbol: () => activeSymbol,
+    blocked: () => isReplayModeVisible() || switchingMarket || terminalSwitchBusy,
+    warn: message => showAppToast(message, 'warn'),
+    resetDemo: () => {
+      liveDemoEnabled = false;
+      try { localStorage.setItem(LOCAL_LIVE_DEMO_ENABLED_KEY, 'false'); } catch { /* session only */ }
+      liveTrading?.syncUI();
+      syncLiveDemoToggleUI();
+      syncBackgroundSubscriptions();
+      ohlcStatusline?.refreshLayout();
+    },
+  });
+  desk.syncDemoLines();
   el.liveDemoToggleBtn.addEventListener('click', () => {
+    if (desk?.toggle()) return;
     liveDemoEnabled = !liveDemoEnabled;
     try {
       localStorage.setItem(LOCAL_LIVE_DEMO_ENABLED_KEY, String(liveDemoEnabled));
@@ -2949,6 +3021,7 @@ async function bootstrap() {
 
   liveBridge.onTick((tick) => {
     if (!isReplayModeVisible()) {
+      desk?.tick(tick);
       liveTrading?.onLiveTick(tick);
     }
   });
@@ -3373,17 +3446,19 @@ async function bootstrap() {
     { capture: true },
   );
 
-  journalStore = createJournalStore();
-  journalPanel = initJournalPanel({
-    store: journalStore,
-    getBounds: () => el.chartContainer.parentElement,
-    getMinLeft: getViewportMinLeft,
-    getActiveMarket: () => ({ symbol: activeSymbol, timeframe: activeTf }),
-    getStatus: () => latestMt5Status,
-    onRequestClose: () => setJournalToolboxOpen(false, true),
-    onBringToFront: () => bringToolboxToFront('journal'),
-    onCaptureChartSnapshot: captureExactChartSnapshot,
-  });
+  function mountJournal() {
+    journalStore = createJournalStore();
+    journalPanel = initJournalPanel({
+      store: journalStore,
+      getBounds: () => el.chartContainer.parentElement,
+      getMinLeft: getViewportMinLeft,
+      getActiveMarket: () => ({ symbol: activeSymbol, timeframe: activeTf }),
+      onRequestClose: () => setJournalToolboxOpen(false, true),
+      onBringToFront: () => bringToolboxToFront('journal'),
+      onCaptureChartSnapshot: captureExactChartSnapshot,
+    });
+  }
+  journalReady = true;
   if (journalToolboxOpen) {
     setJournalToolboxOpen(true, false);
   }
@@ -3432,7 +3507,13 @@ async function bootstrap() {
     // ignore initial indicator load errors
   }
 
-  // News panel is already initialized concurrently above; nothing extra needed post-indicators.
+  // Restored panes need the main chart's indicators and drawings before taking a snapshot.
+  grid = initGrid(chart, ohlcStatusline, () => ({symbol:activeSymbol, tf:activeTf, theme:activeTheme,
+    zone:lastAppliedRendererZone, terminal:latestMt5Status?.active_terminal_path, status:latestMt5Status}), {
+    ready:symbol=>annotationsReady && activeChartNotesSymbol===symbol,
+    save:scheduleSaveDrawings, error:reportSaveError,
+  });
+  liveBridge.onStatus(() => grid?.sync());
 
   aiHandle = initAIAssistant({
     chart,
@@ -3568,6 +3649,8 @@ async function bootstrap() {
   window.addEventListener('beforeunload', () => {
     flushAllSessionState(true);
     unregisterTimeAxisAction();
+    unregisterAlertAction();
+    alerts.markers.destroy();
     tfPicker?.destroy();
     tzPicker?.destroy();
     ohlcStatusline?.destroy();
@@ -3580,10 +3663,14 @@ async function bootstrap() {
     journalStore?.destroy();
     pineEngine.terminateAll();
     liveBridge.destroy();
+    grid?.destroy();
   });
 }
 
-if (window.location.pathname === '/journal' || window.location.pathname === '/journal/') {
+installPositionPlacement();
+if (window.frameElement && new URLSearchParams(location.search).has('linkedChart')) {
+  void startLinkedPane();
+} else if (window.location.pathname === '/journal' || window.location.pathname === '/journal/') {
   window.location.replace(`/journal.html${window.location.search}${window.location.hash}`);
 } else {
   void bootstrap();

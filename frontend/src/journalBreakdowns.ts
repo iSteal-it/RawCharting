@@ -1,3 +1,4 @@
+import { createPager, pageRange } from './journalPager';
 import './journalBreakdowns.css';
 import { formatHoldDuration, formatJournalPnl, type JournalAnalytics, type JournalGroupStat } from './journalStore';
 
@@ -137,22 +138,38 @@ function makeCard(group: Breakdown, rows: JournalGroupStat[], columns: Column[],
     }
     table.append(row);
   }
-  addRow();
-  rows.forEach(addRow);
+  const pager = createPager(group.label, drawPage);
+  function drawPage(requested: number) {
+    const { page, pages, start, end } = pageRange(rows.length, requested);
+    table.replaceChildren();
+    table.scrollTop = 0;
+    addRow();
+    rows.slice(start, end).forEach(addRow);
+    pager.update(page, pages);
+  }
+  drawPage(0);
+  if (!pager.node.hidden) card.append(pager.node);
   card.append(table);
   return card;
 }
 
-export function createBreakdownView(grid: HTMLElement, compact: boolean) {
+export function customizeToolbar(title: string) {
   const toolbar = document.createElement('div');
   toolbar.className = 'bd-toolbar';
   toolbar.innerHTML = `
-    <h3 class="jp-card-title">Breakdowns</h3><span aria-live="polite"></span>
+    <h3 class="jp-card-title"></h3><span aria-live="polite"></span>
     <button type="button" aria-haspopup="dialog">
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
         <path d="M3 7h4m5 0h9M3 17h9m5 0h4"/><circle cx="9.5" cy="7" r="2.5"/><circle cx="14.5" cy="17" r="2.5"/>
       </svg>Customize
     </button>`;
+  toolbar.querySelector('h3')!.textContent = title;
+  toolbar.querySelector('button')!.setAttribute('aria-label', 'Customize ' + title.toLowerCase());
+  return toolbar;
+}
+
+export function createBreakdownView(grid: HTMLElement, compact: boolean) {
+  const toolbar = customizeToolbar('Breakdowns');
   grid.before(toolbar);
   const dialog = document.createElement('dialog');
   dialog.className = 'bd-settings';

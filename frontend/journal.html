@@ -59,6 +59,7 @@
             </div>
           </div>
 
+          <button id="jp-ai" type="button" class="tb-btn" aria-expanded="false"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 4q1 8 8 9-7 1-8 9-1-8-8-9 7-1 8-9Z"/><path d="M19 2v6m-3-3h6"/></svg> AI</button>
           <button id="jp-theme-btn" type="button" class="tb-btn icon-only" title="Toggle Dark / Light Theme" aria-label="Toggle Theme">
             <svg id="jp-theme-sun" class="hidden" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <circle cx="12" cy="12" r="5"></circle>
@@ -92,10 +93,12 @@
             <button id="jp-journal-rename-btn" type="button" class="tb-btn jp-book-btn" title="Rename current journal" aria-label="Rename current journal">Rename</button>
             <button id="jp-journal-delete-btn" type="button" class="tb-btn jp-book-btn danger" title="Delete current journal" aria-label="Delete current journal">Delete Journal</button>
           </div>
-          <div class="jp-scope-toggle" role="group" aria-label="Account Scope">
-            <button id="jp-scope-active-btn" type="button" class="jp-scope-btn active">Current Account</button>
-            <button id="jp-scope-all-btn" type="button" class="jp-scope-btn">All Accounts</button>
-          </div>
+          <label class="journal-terminal-picker">
+            MT5
+            <select id="journal-terminal" aria-label="Journal MT5 terminal" title="Choose the permanent MT5 terminal for this journal">
+              <option value="">Choose terminal…</option>
+            </select>
+          </label>
         </div>
 
         <div id="jp-journal-inline" class="jp-journal-inline hidden" role="region" aria-label="Manage Trade Journal">
@@ -121,6 +124,7 @@
               <input id="jp-end-date" type="date" class="hidden" aria-label="Journal end date" />
             </div>
           </div>
+          <button type="button" id="journal-pip-settings" class="journal-sync-btn">Pip settings</button>
           <button id="jp-sync-now-btn" type="button" class="journal-sync-btn" title="Sync trades from current MT5 account">
             <span class="journal-sync-spin" aria-hidden="true">↻</span>
             <span id="jp-sync-now-label">Sync MT5</span>
@@ -468,22 +472,24 @@
       <!-- View 2: Analytics & Daily P&L Calendar -->
       <main id="jp-view-analytics" class="jp-analytics-view hidden">
         <div class="jp-analytics-top">
-          <section id="jp-score-card" class="jp-card jp-score-card"></section>
+          <section data-dashboard="score" id="jp-score-card" class="jp-card jp-score-card"></section>
           <div id="jp-analytics-cards" class="jp-analytics-cards"></div>
         </div>
 
+        <section data-dashboard="pips" id="journal-pip-performance" class="jp-card pip-performance" hidden></section>
         <div class="jp-analytics-grid">
-          <section class="jp-card jp-equity-card">
+          <section data-dashboard="equity" class="jp-card jp-equity-card">
             <div class="jp-card-hdr">
               <div>
                 <h2 id="jp-equity-title" class="jp-card-title">Cumulative Net P&amp;L &amp; Drawdown Curve</h2>
                 <p id="jp-equity-sub" class="jp-card-sub">Closed trades in chronological order</p>
               </div>
               <div class="jp-equity-hdr-right">
-                <div id="jp-equity-modes" class="jp-scope-toggle" role="group" aria-label="Curve display mode">
-                  <button type="button" class="jp-scope-btn active" data-curve-mode="pnl">Trading P&amp;L ($)</button>
-                  <button type="button" class="jp-scope-btn" data-curve-mode="balance">Balance ($)</button>
-                  <button type="button" class="jp-scope-btn" data-curve-mode="twr">TWR (%)</button>
+                <div id="jp-equity-modes" class="jp-curve-toggle" role="group" aria-label="Curve display mode">
+                  <button type="button" class="jp-curve-btn active" data-curve-mode="pnl">Trading P&amp;L ($)</button>
+                  <button type="button" class="jp-curve-btn" data-curve-mode="balance">Balance ($)</button>
+                  <button type="button" class="jp-curve-btn" data-curve-mode="twr">TWR (%)</button>
+                  <button type="button" class="jp-curve-btn" data-curve-mode="floating">Floating equity</button>
                 </div>
                 <span id="jp-equity-total" class="jp-equity-total">$0.00</span>
               </div>
@@ -491,7 +497,7 @@
             <div id="jp-equity-chart" class="jp-equity-chart"></div>
           </section>
 
-          <section class="jp-card jp-daily-card">
+          <section data-dashboard="daily" class="jp-card jp-daily-card">
             <div class="jp-card-hdr">
               <div>
                 <h2 class="jp-card-title">Daily Net P&amp;L</h2>
@@ -503,7 +509,7 @@
         </div>
 
         <div class="jp-analytics-grid">
-          <section class="jp-card jp-calendar-card">
+          <section data-dashboard="calendar" class="jp-card jp-calendar-card">
             <div class="jp-card-hdr">
               <div>
                 <h2 class="jp-card-title">Trading Calendar (Daily &amp; Weekly P&amp;L)</h2>
@@ -521,8 +527,8 @@
           </section>
 
           <div class="jp-side-analytics-col">
-            <section id="jp-longshort-card" class="jp-card"></section>
-            <section class="jp-card">
+            <section data-dashboard="sides" id="jp-longshort-card" class="jp-card"></section>
+            <section data-dashboard="hourly" class="jp-card">
               <div class="jp-card-hdr">
                 <div>
                   <h2 class="jp-card-title">Performance by Hour of Day</h2>
@@ -534,9 +540,9 @@
           </div>
         </div>
 
-        <div id="jp-breakdowns-grid" class="jp-breakdowns-grid"></div>
+        <div data-dashboard="breakdowns" id="jp-breakdowns-grid" class="jp-breakdowns-grid"></div>
 
-        <section id="jp-cashflows-card" class="jp-card jp-cashflows-card" aria-label="Deposits, Withdrawals and Transfers"></section>
+        <section data-dashboard="cashflows" id="jp-cashflows-card" class="jp-card jp-cashflows-card" aria-label="Deposits, Withdrawals and Transfers"></section>
       </main>
     </div>
 
@@ -568,6 +574,8 @@
       </div>
     </div>
 
+<!-- assistantPanel -->
+<!-- assistantSkills -->
     <!-- Action Toast Feedback -->
     <div id="app-toast" class="app-toast hidden" role="status" aria-live="polite"></div>
 

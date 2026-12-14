@@ -1,0 +1,42 @@
+    <div id="skills-modal" class="modal-backdrop hidden">
+      <div class="modal indicators-modal skills-modal">
+        <div class="modal-header">
+          <span>AI skills</span>
+          <button id="skill-import-btn" type="button" class="tb-btn">Import SKILL.md</button>
+          <input id="skill-file" type="file" accept=".md,text/markdown" hidden />
+          <button id="skills-modal-close" class="modal-close">✕</button>
+        </div>
+        <div class="ind-body">
+          <div class="ind-sidebar">
+            <div class="ind-sidebar-header">
+              <span>Saved Skills</span>
+              <button id="skill-new-btn" class="sm-btn">+ New</button>
+            </div>
+            <div id="skill-saved-list" class="ind-saved-list"></div>
+          </div>
+          <div class="ind-editor-pane">
+            <div class="ind-form-row">
+              <label for="skill-name-input">Skill Name</label>
+              <input id="skill-name-input" type="text" placeholder="e.g. SMC Liquidity Rules" />
+            </div>
+            <div class="ind-form-row">
+              <label for="skill-desc-input">Short Description (optional)</label>
+              <input id="skill-desc-input" type="text" placeholder="e.g. Checklist for HTF bias and SNR entry zones" />
+            </div>
+            <div class="ind-form-row flex-1">
+              <label for="skill-instructions-input">Markdown instructions</label>
+              <textarea
+                id="skill-instructions-input"
+                spellcheck="false"
+                placeholder="Describe rules, confirmation steps, drawing colors, risk/structure criteria..."
+              ></textarea>
+            </div>
+            <div id="skill-error-box" role="alert" class="ind-error-box hidden"></div>
+            <div class="ind-actions">
+              <span id="skill-feedback" role="status"></span>
+              <button id="skill-save-btn" class="tb-btn primary">Save &amp; Enable Skill</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>

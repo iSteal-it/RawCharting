@@ -1,6 +1,9 @@
 export const edges = ['top', 'right', 'bottom', 'left'] as const;
 export type Edge = typeof edges[number];
 export type Layout = {
+  hasAlertTool?: boolean;
+  hasMarketTools?: boolean;
+  hasDrawingsOnlyBin?: boolean;
   items: Record<Edge, string[]>;
   size: Record<Edge, number>;
   drawer: Edge;
@@ -13,16 +16,19 @@ export const validEdge = (value: unknown): value is Edge => edges.some(edge => e
 
 export function defaultLayout(groups: string[]): Layout {
   return {
+    hasAlertTool: true,
+    hasMarketTools: true,
+    hasDrawingsOnlyBin: true,
     size: { top: 44, bottom: 32, left: 44, right: 44 },
     drawer: 'right',
     items: {
       top: ['symbol-picker-btn', 'timeframe-group', 'chart-style-btn', 'indicators-btn',
         'replay-toggle-btn', 'undo-drawing-btn', 'redo-drawing-btn', 'toggle-drawings-btn',
-        'clear-drawings-btn', 'trade-history-btn', 'chart-settings-btn'],
-      right: ['rail-watchlist-btn', 'rail-news-btn', 'rail-gemini-btn', 'rail-notes-btn',
+        'clear-drawings-btn', 'trade-history-btn', 'chart-grid-btn', 'chart-settings-btn'],
+      right: ['rail-watchlist-btn', 'rail-alerts-btn', 'rail-calendar-btn', 'rail-news-btn', 'rail-gemini-btn', 'rail-notes-btn',
         'rail-journal-btn', 'rail-update-btn', 'theme-toggle-btn'],
       bottom: ['tz-quick-group', 'live-demo-toggle-btn', 'status-pill', 'tz-picker-btn'],
-      left: ['cursor', ...groups, 'measure', 'eraser', 'magnet', 'stay'],
+      left: ['cursor', ...groups, 'measure', 'eraser', 'magnet', 'stay', 'clear-drawings-only-btn'],
     },
   };
 }
@@ -35,6 +41,16 @@ export function restoreLayout(defaults: Layout, data: Partial<Layout>): Layout {
     result.items[edge] = data.items![edge].filter(id => remaining.delete(id));
     const n = data.size?.[edge];
     if (typeof n === 'number' && n >= 32 && n <= 72) result.size[edge] = n;
+  }
+  if (!data.hasAlertTool && remaining.has('rail-alerts-btn')) {
+    moveTool(result, 'rail-alerts-btn', 'right', 'rail-news-btn');
+  }
+  if (!data.hasDrawingsOnlyBin && remaining.has('clear-drawings-only-btn')) {
+    result.items.left.push('clear-drawings-only-btn');
+  }
+  if (!data.hasMarketTools) {
+    moveTool(result, 'rail-calendar-btn', edges.find(e => result.items[e].includes('rail-news-btn')) ?? 'right', 'rail-news-btn');
+    moveTool(result, 'chart-grid-btn', 'top', 'chart-settings-btn');
   }
   if (validEdge(data.drawer)) result.drawer = data.drawer;
   if (typeof data.drawerWidth === 'number') result.drawerWidth = Math.min(760, Math.max(220, data.drawerWidth));

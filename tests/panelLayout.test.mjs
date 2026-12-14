@@ -4,6 +4,18 @@ import { defaultLayout, moveTool, restoreLayout, swapPanels } from '../frontend/
 
 const defaults = defaultLayout(['lines', 'text']);
 
+test('existing layouts gain the drawings-only bin once and can hide it afterward', () => {
+  const old = structuredClone(defaults);
+  delete old.hasDrawingsOnlyBin;
+  moveTool(old, 'clear-drawings-only-btn', null);
+  const restored = restoreLayout(defaults, old);
+  assert.equal(restored.items.left.at(-1), 'clear-drawings-only-btn');
+  assert.ok(restored.items.top.includes('clear-drawings-btn'));
+  assert.deepEqual(restoreLayout(defaults, restored), restored);
+  moveTool(restored, 'clear-drawings-only-btn', null);
+  assert.deepEqual(restoreLayout(defaults, restored), restored);
+});
+
 test('the default workspace reserves 76 vertical pixels and puts app panels on the right', () => {
   assert.equal(defaults.size.top + defaults.size.bottom, 76);
   assert.equal(defaults.drawer, 'right');

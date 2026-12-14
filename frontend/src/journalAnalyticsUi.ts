@@ -1,3 +1,4 @@
+import { appendPagedRows } from './journalPager';
 import {
   formatEntryDisplayTitle,
   formatHoldDuration,
@@ -10,9 +11,12 @@ import {
   type JournalEquityPoint,
 } from './journalStore';
 
-export type CurveMode = 'pnl' | 'balance' | 'twr';
+import type {JournalStore} from './journalStore';
+import {compact,equitySeries,plotIndices} from './journalEquity';
+export type CurveMode = 'pnl' | 'balance' | 'twr' | 'floating';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
+const floatingViews = new WeakMap<HTMLElement, {scope:string; signature?:string; estimated?:boolean}>();
 
 function roundTo2(val: number): number {
   return Math.round((val + Number.EPSILON) * 100) / 100;
@@ -20,6 +24,7 @@ function roundTo2(val: number): number {
 
 /** Build a compact KPI stat card shared by the full-screen analytics page and floating panel. */
 export function buildAnalyticsStatCard(
+  id: string,
   label: string,
   value: string,
   sub = '',
@@ -27,6 +32,7 @@ export function buildAnalyticsStatCard(
 ): HTMLElement {
   const card = document.createElement('div');
   card.className = 'jp-stat-card';
+  card.dataset.stat = id;
   const lbl = document.createElement('div');
   lbl.className = 'jp-stat-label';
   lbl.textContent = label;
@@ -132,6 +138,7 @@ interface CurvePlotPoint<T> {
 function drawSvgAreaCurve<T>(opts: {
   chartEl: HTMLElement;
   series: Array<CurvePlotPoint<T>>;
+  fraction?: (idx:number)=>number;
   baselineVal: number;
   minZeroSpan: number;
   strokeColor: string;
@@ -170,7 +177,7 @@ function drawSvgAreaCurve<T>(opts: {
   }
 
   const toX = (idx: number) =>
-    padL + (series.length <= 1 ? plotW / 2 : (idx / (series.length - 1)) * plotW);
+    padL + (series.length <= 1 ? plotW / 2 : (opts.fraction?.(idx) ?? idx / (series.length - 1)) * plotW);
   const toY = (val: number) => padT + ((maxY - val) / (maxY - minY)) * plotH;
   const baseRefY = Math.min(padT + plotH, Math.max(padT, toY(baselineVal)));
 
@@ -197,7 +204,7 @@ function drawSvgAreaCurve<T>(opts: {
     svg.appendChild(lbl);
   }
 
-  const lineCoords = series.map((s, i) => `${toX(i).toFixed(1)},${toY(s.val).toFixed(1)}`);
+  const lineCoords = plotIndices(series.length, plotW, i => series[i].val).map(i => `${toX(i).toFixed(1)},${toY(series[i].val).toFixed(1)}`);
   const areaPath = document.createElementNS(SVG_NS, 'path');
   areaPath.setAttribute(
     'd',
@@ -223,8 +230,49 @@ function drawSvgAreaCurve<T>(opts: {
   renderDots({ svg, tooltip, toX, toY });
 }
 
+function curveMarkers(svg:SVGSVGElement, tooltip:HTMLElement, count:number,
+    toX:(i:number)=>number, make:(i:number)=>SVGCircleElement|undefined) {
+  if(count<=400){
+    for(let i=1;i<count;i++){
+      const dot=make(i);
+      if(dot)svg.appendChild(dot);
+    }
+    return;
+  }
+  const first=toX(0),span=toX(count-1)-first;
+  let current=-1, marker:SVGCircleElement|undefined;
+  const clear=()=>{
+    current=-1;
+    marker?.remove();
+    marker=undefined;
+    tooltip.classList.add('hidden');
+  };
+  function locate(event:MouseEvent){
+    const matrix=svg.getScreenCTM();
+    if(!matrix)return;
+    const x=(event.clientX-matrix.e)/matrix.a;
+    const i=Math.round((x-first)*(count-1)/span);
+    if(i===current)return;
+    clear();
+    if(i<1||i>=count)return;
+    marker=make(i);
+    if(!marker)return;
+    current=i;
+    marker.style.pointerEvents='none';
+    svg.appendChild(marker);
+    marker.dispatchEvent(new MouseEvent('mouseenter'));
+  }
+  svg.onpointermove=locate;
+  svg.onpointerleave=clear;
+  svg.onclick=event=>{
+    locate(event);
+    marker?.dispatchEvent(new MouseEvent('click'));
+  };
+}
+
 /** Render interactive Equity ($), Account Balance ($), or Time-Weighted Return (%) chart. */
 export function renderEquityCurveChart(opts: {
+  store: JournalStore;
   chartEl: HTMLElement;
   titleEl?: HTMLElement | null;
   subEl?: HTMLElement | null;
@@ -233,6 +281,7 @@ export function renderEquityCurveChart(opts: {
   analytics: JournalAnalytics;
   currency: string;
   curveMode: CurveMode;
+  tradeFilterActive?: boolean;
   timeZone?: string;
   onSelectEntry?: (entryId: string) => void;
 }): void {
@@ -244,18 +293,91 @@ export function renderEquityCurveChart(opts: {
     modesEl,
     analytics,
     currency,
-    curveMode,
+    curveMode: selectedMode,
     timeZone,
     onSelectEntry,
   } = opts;
+  const curveMode = opts.tradeFilterActive ? 'pnl' : selectedMode;
   if (modesEl) {
     for (const btn of modesEl.querySelectorAll<HTMLButtonElement>('[data-curve-mode]')) {
+      btn.disabled = !!opts.tradeFilterActive && btn.dataset.curveMode !== 'pnl';
       btn.classList.toggle('active', btn.dataset.curveMode === curveMode);
     }
   }
 
-  chartEl.innerHTML = '';
+  if (curveMode === 'floating') {
+    const id=opts.store.getActiveJournalId();
+    const settings=opts.store.getSettings(), lock=settings.mt5_binding;
+    const cfg=settings.accounts[lock?.account_key||''];
+    const scope=JSON.stringify([id,lock,cfg?.start_date_ms,cfg?.start_entry_id,cfg?.start_entry_time_ms,
+      cfg?.end_mode,cfg?.end_date_ms,currency,timeZone]);
+    const old=floatingViews.get(chartEl);
+    const view={scope,signature:old?.scope===scope?old.signature:undefined,estimated:old?.scope===scope && old.estimated};
+    floatingViews.set(chartEl,view);
+    const current=()=>floatingViews.get(chartEl)===view && opts.store.getActiveJournalId()===id;
+    const empty=(message:string)=>{
+      const label=document.createElement('div');
+      label.className='jp-chart-empty';
+      label.textContent=message;
+      chartEl.replaceChildren(label);
+    };
+    if(old?.scope!==scope){
+      if(titleEl)titleEl.textContent='Floating equity';
+      if(totalEl){totalEl.textContent='';totalEl.classList.remove('pos','neg');}
+      if(subEl)subEl.textContent='';
+      empty('Reading historical prices…');
+    }
+    const money=(v:number)=>formatJournalPnl(v,false,currency).replace(/^\+/,'');
+    void equitySeries(opts.store,analytics).then(({points,info})=>{
+      if(!current())return;
+      const estimated=points.some(p=>p.kind==='Estimate');
+      if(view.estimated && !estimated){
+        if(subEl)subEl.textContent='Showing last successful estimate · '+info;
+        return;
+      }
+      if(subEl)subEl.textContent=(points.length?'Green = MT5 · Purple = reconstructed · ':'')+info;
+      if(!points.length){
+        if(!view.signature)empty('No equity samples in range. Sync MT5 to record equity.');
+        return;
+      }
+      const data=compact(points),first=data[0],last=data[data.length-1];
+      const signature=JSON.stringify(data);
+      if(view.signature===signature)return;
+      const stage=document.createElement('div');
+      drawSvgAreaCurve({
+        chartEl:stage,series:data.map(meta=>({val:meta.val,meta})),baselineVal:first.val,minZeroSpan:1,
+        fraction:i=>(data[i].time-first.time)/(last.time-first.time),
+        strokeColor:'#8055e8',fillColor:'rgba(128,85,232,.12)',formatLabel:money,
+        renderDots:({svg,tooltip,toX,toY})=>{
+          data.forEach((p,i)=>{
+            const dot=document.createElementNS(SVG_NS,'circle');
+            dot.setAttribute('cx',String(toX(i)));dot.setAttribute('cy',String(toY(p.val)));
+            dot.setAttribute('r',p.kind==='MT5'?'4':data.length>80?'1.7':'3');
+            dot.setAttribute('fill',p.kind==='MT5'?'#0ca678':'#8055e8');
+            dot.onpointerenter=()=>{
+              tooltip.textContent=p.kind+' · '+money(p.val)+' · '+formatJournalDateTime(p.time,timeZone);
+              tooltip.classList.remove('hidden');
+            };
+            dot.onpointerleave=()=>tooltip.classList.add('hidden');
+            svg.append(dot);
+          });
+        },
+      });
+      chartEl.replaceChildren(...Array.from(stage.childNodes));
+      view.signature=signature;
+      view.estimated=estimated;
+      if(totalEl)totalEl.textContent=(last.kind==='MT5'?'':'≈ ')+money(last.val);
+      if(titleEl)titleEl.textContent=estimated?'Floating equity · estimated':'Floating equity · recorded';
+    }).catch(err=>{
+      if(!current())return;
+      if(view.signature){if(subEl)subEl.textContent='Showing previous readings · '+String(err);}
+      else empty(String(err));
+    });
+    return;
+  }
 
+  floatingViews.delete(chartEl);
+  chartEl.replaceChildren();
   if (curveMode === 'balance') {
     const acPts = analytics.accountCurve;
     const hasBal = analytics.startingBalance !== null;
@@ -303,9 +425,9 @@ export function renderEquityCurveChart(opts: {
           ? formatJournalPnl(val, true, currency).replace(/^\+/, '')
           : formatJournalPnl(val, true, currency),
       renderDots: ({ svg, tooltip, toX, toY }) => {
-        for (let i = 1; i < series.length; i += 1) {
+        curveMarkers(svg,tooltip,series.length,toX,i=>{
           const pt = series[i].meta;
-          if (!pt) continue;
+          if (!pt) return;
           const dot = document.createElementNS(SVG_NS, 'circle');
           dot.setAttribute('cx', toX(i).toFixed(1));
           dot.setAttribute('cy', toY(pt.runningBalance).toFixed(1));
@@ -331,8 +453,8 @@ export function renderEquityCurveChart(opts: {
           if (pt.kind === 'trade' && onSelectEntry) {
             dot.addEventListener('click', () => onSelectEntry(pt.id));
           }
-          svg.appendChild(dot);
-        }
+          return dot;
+        });
       },
     });
     return;
@@ -350,7 +472,7 @@ export function renderEquityCurveChart(opts: {
     if (subEl) {
       subEl.textContent =
         retPct === null
-          ? 'Requires known positive starting balance for Time-Weighted Return %'
+          ? 'Calculated from closed trades and balance history'
           : `${tradePts.length} closed trades · Adjusted for deposits & withdrawals · TWR Max DD ${analytics.maxDrawdownPct !== null ? `-${analytics.maxDrawdownPct.toFixed(2)}%` : '0.00%'}`;
     }
     if (tradePts.length === 0 || retPct === null) {
@@ -359,7 +481,11 @@ export function renderEquityCurveChart(opts: {
       empty.textContent =
         tradePts.length === 0
           ? 'No closed trades with outcomes yet.'
-          : 'Connect MT5 account with balance history to calculate Time-Weighted Return %.';
+          : analytics.startingBalance === null
+            ? 'Balance history is missing. Sync the linked MT5 account.'
+            : analytics.startingBalance < 0
+              ? 'The opening balance is negative. Check the start entry and transfer history.'
+              : 'A trade has no positive balance before it. Check the start entry and funding transfers.';
       chartEl.appendChild(empty);
       return;
     }
@@ -377,9 +503,9 @@ export function renderEquityCurveChart(opts: {
       fillColor: retPct >= 0 ? 'rgba(16, 185, 129, 0.16)' : 'rgba(244, 63, 94, 0.16)',
       formatLabel: (val) => `${val > 0 ? '+' : ''}${val.toFixed(1)}%`,
       renderDots: ({ svg, tooltip, toX, toY }) => {
-        for (let i = 1; i < series.length; i += 1) {
+        curveMarkers(svg,tooltip,series.length,toX,i=>{
           const pt = series[i].meta;
-          if (!pt) continue;
+          if (!pt) return;
           const dot = document.createElementNS(SVG_NS, 'circle');
           dot.setAttribute('cx', toX(i).toFixed(1));
           dot.setAttribute('cy', toY(pt.twrPct).toFixed(1));
@@ -394,8 +520,8 @@ export function renderEquityCurveChart(opts: {
           if (onSelectEntry) {
             dot.addEventListener('click', () => onSelectEntry(pt.id));
           }
-          svg.appendChild(dot);
-        }
+          return dot;
+        });
       },
     });
     return;
@@ -435,9 +561,9 @@ export function renderEquityCurveChart(opts: {
     fillColor: analytics.netPnl >= 0 ? 'rgba(16, 185, 129, 0.16)' : 'rgba(244, 63, 94, 0.16)',
     formatLabel: (val) => formatJournalPnl(val, true, currency),
     renderDots: ({ svg, tooltip, toX, toY }) => {
-      for (let i = 1; i < series.length; i += 1) {
+      curveMarkers(svg,tooltip,series.length,toX,i=>{
         const pt = series[i].meta;
-        if (!pt) continue;
+        if (!pt) return;
         const dot = document.createElementNS(SVG_NS, 'circle');
         dot.setAttribute('cx', toX(i).toFixed(1));
         dot.setAttribute('cy', toY(series[i].val).toFixed(1));
@@ -452,8 +578,8 @@ export function renderEquityCurveChart(opts: {
         if (onSelectEntry) {
           dot.addEventListener('click', () => onSelectEntry(pt.id));
         }
-        svg.appendChild(dot);
-      }
+        return dot;
+      });
     },
   });
 }
@@ -739,8 +865,19 @@ export function renderTradingCalendar(opts: {
       : '';
   hdr.textContent = `${selectedDateKey} · ${tradeSummary}${cfSummary}`;
   detailEl.appendChild(hdr);
+  if (analytics.activeFields.pips && dayBucket?.pipsByGroup.size) {
+    const summary = document.createElement('div');
+    summary.className = 'pip-day';
+    for (const [group, pips] of dayBucket.pipsByGroup) {
+      const item = document.createElement('span');
+      item.textContent = group + ' ' + (pips > 0 ? '+' : '') + pips + 'p';
+      summary.append(item);
+    }
+    detailEl.append(summary);
+  }
 
-  for (const op of dayOps) {
+  appendPagedRows(detailEl, 'Daily cash flows', dayOps.length, index => {
+    const op = dayOps[index];
     const cfRow = document.createElement('div');
     cfRow.className = 'jp-cal-detail-row jp-cal-detail-cashflow';
     const left = document.createElement('span');
@@ -749,11 +886,12 @@ export function renderTradingCalendar(opts: {
     right.className = op.amount >= 0 ? 'pos' : 'neg';
     right.textContent = formatJournalPnl(op.amount, false, currency);
     cfRow.append(left, right);
-    detailEl.appendChild(cfRow);
-  }
+    return cfRow;
+  });
 
   if (dayBucket) {
-    for (const e of dayBucket.entries) {
+    appendPagedRows(detailEl, 'Daily trades', dayBucket.entries.length, index => {
+      const e = dayBucket.entries[index];
       const row = document.createElement('button');
       row.type = 'button';
       row.className = 'jp-cal-detail-row';
@@ -766,8 +904,8 @@ export function renderTradingCalendar(opts: {
       if (onSelectEntry) {
         row.addEventListener('click', () => onSelectEntry(e.id));
       }
-      detailEl.appendChild(row);
-    }
+      return row;
+    });
   }
 }
 

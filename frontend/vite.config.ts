@@ -1,7 +1,16 @@
 import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
 import { defineConfig } from 'vite';
 
 export default defineConfig({
+  plugins: [{
+    name: 'shared-assistant-templates',
+    transformIndexHtml: {
+      order: 'pre',
+      handler: html => html.replace(/<!-- (assistantPanel|assistantSkills|tradingDesk) -->/g, (_, name) =>
+        readFileSync(new URL('./src/' + name + '.html', import.meta.url), 'utf8')),
+    },
+  }],
   build: {
     target: 'es2022',
     chunkSizeWarningLimit: 1800,

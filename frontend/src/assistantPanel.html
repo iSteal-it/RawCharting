@@ -1,0 +1,90 @@
+        <aside id="ai-panel" class="ai-panel hidden">
+          <div class="ai-header">
+            <div class="ai-title-wrap">
+              <svg class="ai-sparkle" width="15" height="15" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M12 2c.7 5.2 4.8 9.3 10 10-5.2.7-9.3 4.8-10 10-.7-5.2-4.8-9.3-10-10 5.2-.7 9.3-4.8 10-10Z"></path>
+              </svg>
+              <span class="ai-title">AI</span>
+            </div>
+            <div class="ai-header-actions">
+              <button id="ai-history-btn" class="ai-hdr-btn" title="Chat history" aria-controls="ai-history" aria-expanded="false">History</button>
+              <button id="ai-skills-btn" class="ai-hdr-btn" title="Manage Saved Skills">Skills</button>
+              <button id="ai-key-toggle-btn" class="ai-hdr-btn" title="Configure AI provider and API key">Settings</button>
+              <button id="ai-new-chat-btn" class="ai-hdr-btn" title="New Conversation"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16M12 4v16"/></svg></button>
+              <button id="ai-close-btn" class="ai-hdr-btn" title="Close AI Panel"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5l14 14M5 19 19 5"/></svg></button>
+            </div>
+          </div>
+
+          <section id="ai-history" aria-label="Chat history" hidden>
+            <div class="chat-history-title"><strong>Chat history</strong><button class="ai-hdr-btn" id="ai-history-back">Back to chat</button></div>
+            <div id="ai-history-list"></div>
+          </section>
+          <button id="ai-connection" type="button" aria-controls="ai-key-box" aria-expanded="false">
+            <span id="ai-provider-name">AI provider</span>
+            <strong id="ai-current-model">Configure model</strong>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+          <form id="ai-key-box" class="ai-key-box hidden" autocomplete="off">
+            <label>Provider
+              <select id="ai-provider" class="ai-select">
+                <option value="google">Google</option>
+                <option value="openai">OpenAI</option>
+                <option value="anthropic">Anthropic</option>
+                <option value="custom">OpenAI-compatible</option>
+              </select>
+            </label>
+            <label class="hidden" id="ai-endpoint-row">Base URL or Chat Completions endpoint
+              <input id="ai-endpoint" type="url" list="ai-endpoints" placeholder="https://your-provider.example/v1" />
+              <datalist id="ai-endpoints"></datalist>
+            </label>
+            <label>Model ID
+              <input id="ai-model-input" list="ai-models" required placeholder="Exact model ID from your provider" />
+              <datalist id="ai-models"></datalist>
+            </label>
+            <label id="ai-thinking-row">Thinking level
+              <select id="ai-thinking-select" class="ai-select">
+                <option value="XHIGH">XHigh</option><option value="HIGH">High</option>
+                <option value="MEDIUM">Medium</option><option value="LOW">Low</option>
+              </select>
+            </label>
+            <label class="ai-tool-option"><input id="ai-tools" type="checkbox" checked /> Allow chart tools</label>
+            <label>API key
+              <input id="ai-key-input" type="password" autocomplete="new-password" placeholder="Paste API key" />
+            </label>
+            <div class="ai-key-top">
+              <span id="ai-key-status" class="ai-key-status" aria-live="polite"></span>
+              <button id="ai-key-clear-btn" type="button" class="ind-mini-btn danger hidden">Remove key</button>
+            </div>
+            <small>Keys are stored locally in plain text. Your provider receives chart context, enabled skills and attached images when you send a message.</small>
+            <div id="ai-settings-error" role="alert"></div>
+            <button id="ai-key-save-btn" class="tb-btn primary" type="submit">Save connection</button>
+          </form>
+
+          <div id="ai-skills-strip" class="ai-skills-strip"></div>
+
+          <div id="ai-messages" class="ai-messages"></div>
+
+          <div id="ai-snapshot-preview" class="ai-snapshot-preview hidden">
+            <img id="ai-snapshot-img" alt="Chart snapshot attachment" />
+            <span class="ai-snapshot-label">Chart snapshot attached</span>
+            <button id="ai-snapshot-remove-btn" class="wl-icon-btn" title="Remove snapshot">×</button>
+          </div>
+
+          <div class="ai-composer">
+            <div class="ai-composer-tools">
+              <div class="ai-composer-left">
+                <button id="ai-snapshot-btn" class="sm-btn" title="Capture live chart snapshot for visual analysis"><svg width="15" height="15" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 7h5l2-3h4l2 3h5v13H3zM16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0"/></svg> Snapshot</button>
+                <button id="ai-news-btn" class="sm-btn" title="Fetch &amp; analyze latest news/analysis and charts for the active pair"><svg width="15" height="15" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 4h16v16H4zM8 9h8m-8 4h8m-8 4h4"/></svg> News &amp; Analysis</button>
+              </div>
+              <span id="ai-busy-label" class="ai-busy-label hidden">Thinking...</span>
+            </div>
+            <div class="ai-input-row">
+              <textarea
+                id="ai-prompt-input"
+                rows="2"
+                placeholder="Ask AI about the chart or mention @skill…"
+              ></textarea>
+              <button id="ai-send-btn" class="tb-btn primary ai-send-btn">Send</button>
+            </div>
+          </div>
+        </aside>

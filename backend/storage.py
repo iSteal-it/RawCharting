@@ -11,6 +11,9 @@ import shutil
 import threading
 import time
 import uuid
+from decimal import Decimal, ROUND_HALF_UP
+from functools import lru_cache
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
@@ -1089,41 +1092,114 @@ def _clamp_non_neg_int(val: Any) -> int:
         return 0
 
 
+def _note_body(nid: str, meta: dict[str, Any]) -> dict[str, Any]:
+    note_path = NOTES_DIR / f"{nid}.json"
+    body = _read_json(note_path, {}) if note_path.exists() else {}
+    if not isinstance(body, dict):
+        body = {}
+    title = str(body.get("title", meta.get("title", "")) or "")[:MAX_NOTE_TITLE_LEN]
+    content_html = str(body.get("content_html", "") or "")[:MAX_NOTE_HTML_LEN]
+    todos_total = _clamp_non_neg_int(body.get("todos_total", meta.get("todos_total", 0)))
+    todos_done = min(
+        todos_total,
+        _clamp_non_neg_int(body.get("todos_done", meta.get("todos_done", 0))),
+    )
+    created_at = _clamp_non_neg_int(body.get("created_at", meta.get("created_at", 0)))
+    updated_at = _clamp_non_neg_int(body.get("updated_at", meta.get("updated_at", created_at)))
+    return {
+        "id": nid,
+        "title": title,
+        "content_html": content_html,
+        "todos_total": todos_total,
+        "todos_done": todos_done,
+        "created_at": created_at,
+        "updated_at": updated_at,
+    }
+
+
 def list_notes() -> list[dict[str, Any]]:
-    """Load all user-created notes from local user storage (`data/notes/`)."""
+    """Compatibility path for clients requesting a complete export."""
     with _lock:
-        items = _read_notes_index()
-        result: list[dict[str, Any]] = []
-        for meta in items:
-            if not isinstance(meta, dict):
+        result = [_note_body(nid, meta) for meta in _read_notes_index()
+                  if isinstance(meta, dict) and (nid := _sanitize_note_id(meta.get("id")))]
+        return sorted(result, key=lambda n: n["updated_at"], reverse=True)
+
+
+def note_index(search: str = "") -> list[dict[str, Any]]:
+    """Return lightweight rows. Older indexes lack a preview, so inspect them only for search."""
+    query = search.strip().casefold()
+    with _lock:
+        rows = _read_notes_index()
+    result = []
+    for row in rows:
+        if not isinstance(row, dict) or not (nid := _sanitize_note_id(row.get("id"))):
+            continue
+        if query and query not in str(row.get("title", "")).casefold():
+            preview = row.get("preview")
+            if preview is None:
+                preview = _legacy_preview(NOTES_DIR, nid, _clamp_non_neg_int(row.get("updated_at")))
+            if query not in preview.casefold():
                 continue
-            nid = _sanitize_note_id(meta.get("id"))
-            if not nid:
-                continue
-            note_path = NOTES_DIR / f"{nid}.json"
-            body = _read_json(note_path, {}) if note_path.exists() else {}
-            if not isinstance(body, dict):
-                body = {}
-            title = str(body.get("title", meta.get("title", "")) or "")[:MAX_NOTE_TITLE_LEN]
-            content_html = str(body.get("content_html", "") or "")[:MAX_NOTE_HTML_LEN]
-            todos_total = _clamp_non_neg_int(body.get("todos_total", meta.get("todos_total", 0)))
-            todos_done = min(
-                todos_total,
-                _clamp_non_neg_int(body.get("todos_done", meta.get("todos_done", 0))),
-            )
-            created_at = _clamp_non_neg_int(body.get("created_at", meta.get("created_at", 0)))
-            updated_at = _clamp_non_neg_int(body.get("updated_at", meta.get("updated_at", created_at)))
-            result.append({
-                "id": nid,
-                "title": title,
-                "content_html": content_html,
-                "todos_total": todos_total,
-                "todos_done": todos_done,
-                "created_at": created_at,
-                "updated_at": updated_at,
-            })
-        result.sort(key=lambda n: n.get("updated_at", 0), reverse=True)
-        return result
+        result.append({**row, "id": nid})
+    return result
+
+
+class _PreviewParser(HTMLParser):
+    """Match the Notes drawer text, excluding snapshot controls and image metadata."""
+
+    def __init__(self):
+        super().__init__()
+        self.text = []
+        self.snapshots = []
+        self.snapshot_depth = 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag != "div":
+            return
+        if self.snapshot_depth:
+            self.snapshot_depth += 1
+        elif ("data-snapshot", "true") in attrs:
+            self.snapshot_depth = 1
+            info = dict(attrs)
+            parts = [v for v in (info.get("data-symbol"), info.get("data-tf")) if v]
+            self.snapshots.append("[Snapshot] " + " · ".join(parts))
+
+    def handle_endtag(self, tag):
+        if tag == "div" and self.snapshot_depth:
+            self.snapshot_depth -= 1
+
+    def handle_data(self, data):
+        if not self.snapshot_depth:
+            self.text.append(data)
+
+
+def _note_preview(content: str) -> str:
+    parser = _PreviewParser()
+    parser.feed(content)
+    parser.close()
+    text = "".join(parser.text).replace("\u200b", "")
+    preview = " ".join(text.split())
+    if not preview and parser.snapshots:
+        count = len(parser.snapshots)
+        preview = parser.snapshots[0].strip() if count == 1 else f"[{count} Snapshots]"
+    return preview[:90]
+
+
+@lru_cache(maxsize=16384)
+def _legacy_preview(directory: Path, nid: str, updated_at: int) -> str:
+    # Directory and edit timestamp keep the cache separate across profiles and revisions.
+    return _note_preview(_note_body(nid, {})["content_html"])
+
+
+def note_bodies(ids: list[str]) -> list[dict[str, Any]]:
+    with _lock:
+        rows = []
+        for nid in dict.fromkeys(ids):
+            if (nid and nid.lower() != NOTES_INDEX_FILE.stem.lower() and nid == _sanitize_note_id(nid)
+                    and (NOTES_DIR / f"{nid}.json").is_file()):
+                note = _note_body(nid, {})
+                rows.append(note)
+        return rows
 
 
 def save_note(
@@ -1169,6 +1245,7 @@ def save_note(
             "content_html": clean_html,
         }
         _write_json(note_file, full_note)
+        meta["preview"] = _note_preview(clean_html)
 
         if existing_idx is not None:
             items[existing_idx] = meta
@@ -1864,6 +1941,8 @@ def _normalize_journal_record(raw: dict[str, Any], entry_id: str) -> dict[str, A
         "swap": _opt_float(raw.get("swap")),
         "fee": _opt_float(raw.get("fee")),
         "pips": _opt_float(raw.get("pips")),
+        "pip_rule": str(raw.get("pip_rule") or "").strip()[:40],
+        "pip_manual": bool(raw.get("pip_manual", raw.get("source") != "mt5" and raw.get("pips") is not None)),
         "reason": str(raw.get("reason") or "").strip()[:32],
         "open_time": open_time,
         "close_time": close_time,
@@ -2165,6 +2244,68 @@ def create_journal(name: str, *, activate: bool = True) -> dict[str, Any]:
         return resp
 
 
+def restore_journal_copy(data: dict) -> dict:
+    """Publish a new book only after all of its records and snapshots are written."""
+    if data.get("format") != "rawcharting-book-1" or not isinstance(data.get("entries"), list):
+        raise ValueError("Expected a journal archive")
+    cfg = data["settings"]
+    binding = cfg.get("mt5_binding")
+    key = str(cfg.get("last_account_key") or "")
+    if binding is not None:
+        if not key or binding.get("account_key") != key or not isinstance(binding.get("path"), str) or not binding["path"]:
+            raise ValueError("Invalid binding")
+        binding = {"account_key": key, "path": binding["path"]}
+    overrides = cfg.get("pip_overrides", {})
+    if any(not k or not 1e-10 <= v <= 1e10 for k, v in overrides.items()):
+        raise ValueError("Invalid overrides")
+    settings = {
+        "mt5_binding": binding, "last_account_key": key, "pip_overrides": overrides,
+        "accounts": {k: _normalize_account_config(v, k) for k, v in cfg.get("accounts", {}).items()},
+        "hidden_builtin_fields": _sanitize_hidden_builtin_fields(cfg.get("hidden_builtin_fields", list(DEFAULT_HIDDEN_BUILTIN_FIELDS))),
+        "custom_field_defs": _sanitize_custom_field_defs(cfg.get("custom_field_defs")),
+        "journal_timezone": _sanitize_journal_timezone(cfg.get("journal_timezone")),
+    }
+    rows = []
+    seen = {"index", "settings"}
+    for raw in data["entries"]:
+        eid = _sanitize_note_id(raw["id"])
+        if not eid or eid != raw["id"] or eid.lower() in seen:
+            raise ValueError("Invalid or repeated entry")
+        seen.add(eid.lower())
+        row = _normalize_journal_record(raw, eid)
+        if row["source"] == "mt5" and (not binding or row["account_key"] != key):
+            raise ValueError("Mixed MT5 accounts")
+        rows.append(row)
+    with _lock:
+        registry = _ensure_journals_initialized()
+        jid = uuid.uuid4().hex[:12]
+        directory = _journal_book_dir(jid)
+        directory.mkdir(exist_ok=False)
+        files = {}
+        try:
+            for row in rows:
+                html = row["content_html"]
+                for filename in _extract_snapshot_filenames(html, _JOURNAL_SNAPSHOT_SRC_RE):
+                    if filename not in files:
+                        files[filename] = save_journal_snapshot(data["images"][filename])["filename"]
+                    html = html.replace("/api/storage/journal/snapshots/" + filename,
+                                        "/api/storage/journal/snapshots/" + files[filename])
+                row["content_html"] = html
+                _write_json(directory / (row["id"] + ".json"), row)
+            _write_json(_journal_index_file(jid), {"entries": [_journal_meta_from_full(e) for e in rows]})
+            _write_json(_journal_settings_file(jid), settings)
+            now = int(time.time() * 1000)
+            book = {"id": jid, "name": _sanitize_journal_name(data["name"], "Restored journal"),
+                    "created_at": now, "updated_at": now}
+            _write_json(JOURNAL_BOOKS_REGISTRY_FILE, {**registry, "journals": [*registry["journals"], book]})
+            return book
+        except Exception:
+            shutil.rmtree(directory, ignore_errors=True)
+            for filename in files.values():
+                (JOURNAL_SNAPSHOTS_DIR / filename).unlink(missing_ok=True)
+            raise
+
+
 def rename_journal(journal_id: str, name: str) -> dict[str, Any] | None:
     with _lock:
         reg = _ensure_journals_initialized()
@@ -2286,6 +2427,21 @@ def _journal_meta_from_full(full: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in full.items() if k != "content_html"}
 
 
+def journal_price_ranges(journal_id: str, account: str, entry_id: str | None = None) -> list[dict]:
+    """The index contains the fill times and symbol. Do not load notes for price requests."""
+    with _lock:
+        result = []
+        for row in _read_journal_index(journal_id):
+            if not isinstance(row, dict) or row.get("source") != "mt5" or row.get("account_key") != account:
+                continue
+            if entry_id is not None and row.get("id") != entry_id:
+                continue
+            if not row.get("symbol") or not row.get("open_time"):
+                continue
+            result.append({k: row.get(k) for k in ("symbol", "open_time", "close_time")})
+        return result
+
+
 def list_journal_entries(journal_id: str | None = None) -> list[dict[str, Any]]:
     """Load all trade journal entries from local user storage for the selected journal."""
     with _lock:
@@ -2334,6 +2490,17 @@ def save_journal_entry(payload: dict[str, Any], *, journal_id: str | None = None
             **(old_body if isinstance(old_body, dict) else {}),
         }
         has_prev = existing_idx is not None or entry_file.exists()
+        # A position can close while its notes are being edited. An old editor
+        # payload must never change the broker deal back into an open position.
+        if (prev_rec.get("source") == "mt5" and prev_rec.get("status") != "open"
+                and str(prev_rec.get("source_trade_id", "")).startswith("mt5:deal-")
+                and str(payload.get("source_trade_id", "")).startswith("mt5:pos-")):
+            if (payload.get("account_key") != prev_rec.get("account_key")
+                    or payload.get("position_id") != prev_rec.get("position_id")):
+                raise ValueError("The edited position differs from the closed deal.")
+            editable = ("title", "content_html", "tags", "custom_fields", "session", "timeframe",
+                        "todos_total", "todos_done", "rating", "emotion")
+            payload = {**prev_rec, **{key: payload[key] for key in editable if key in payload}}
         sl_edited = bool(prev_rec.get("sl_edited"))
         tp_edited = bool(prev_rec.get("tp_edited"))
         rr_edited = bool(prev_rec.get("rr_edited"))
@@ -2363,6 +2530,13 @@ def save_journal_entry(payload: dict[str, Any], *, journal_id: str | None = None
             },
             eid,
         )
+        if normalized["source"] == "mt5" and (
+            not has_prev or prev_rec.get("source") != "mt5"
+            or prev_rec.get("source_trade_id") != normalized["source_trade_id"]
+            or prev_rec.get("account_key") != normalized["account_key"]
+        ):
+            _require_journal_terminal(get_journal_settings(jid), payload.get("terminal_path") or "",
+                                      normalized["account_key"])
         _write_json(entry_file, normalized)
 
         meta = _journal_meta_from_full(normalized)
@@ -2512,6 +2686,35 @@ def _normalize_account_config(raw: Any, key: str) -> dict[str, Any]:
     }
 
 
+def bind_journal_terminal(journal_id: str, path: str, account_key: str) -> dict[str, Any]:
+    """One-time binding. The caller verifies the live terminal before this atomic check."""
+    with _lock:
+        jid = _resolve_journal_id(journal_id)
+        settings = get_journal_settings(jid)
+        if settings["mt5_binding"]:
+            _require_journal_terminal(settings, path, account_key)
+            return settings
+        used = {key for key, cfg in settings["accounts"].items()
+                if cfg["start_date_ms"] is not None or cfg["last_synced_at"] is not None}
+        used.update(str(row.get("account_key") or "") for row in _read_journal_index(jid)
+                    if isinstance(row, dict) and row.get("source") == "mt5")
+        if len(used) > 1 or "" in used:
+            raise ValueError("This journal has mixed or unidentified MT5 history. Create a new journal to sync.")
+        if used and account_key not in used:
+            raise ValueError(f"This journal already uses account {next(iter(used))}. Choose its terminal.")
+        settings["mt5_binding"] = {"path": path, "account_key": account_key}
+        settings["last_account_key"] = account_key
+        _write_json(_journal_settings_file(jid), settings)
+        return settings
+
+
+def _require_journal_terminal(settings: dict[str, Any], path: str, account_key: str) -> None:
+    binding = settings.get("mt5_binding")
+    if (not binding or not path or not account_key or binding.get("account_key") != account_key
+            or os.path.normcase(binding.get("path", "")) != os.path.normcase(path)):
+        raise ValueError("Use the journal's locked MT5 terminal and account or create a new journal.")
+
+
 def get_journal_settings(journal_id: str | None = None) -> dict[str, Any]:
     with _lock:
         jid = _resolve_journal_id(journal_id)
@@ -2539,6 +2742,8 @@ def get_journal_settings(journal_id: str | None = None) -> dict[str, Any]:
             else list(DEFAULT_HIDDEN_BUILTIN_FIELDS)
         )
         return {
+            "mt5_binding": raw.get("mt5_binding"),
+            "pip_overrides": raw.get("pip_overrides", {}),
             "last_account_key": str(raw.get("last_account_key") or "").strip()[:160],
             "accounts": accounts,
             "hidden_builtin_fields": _sanitize_hidden_builtin_fields(raw_hidden),
@@ -2571,6 +2776,10 @@ def save_journal_settings(
                 accounts[akey] = _normalize_account_config(merged, akey)
                 if not next_last:
                     next_last = akey
+        binding = current["mt5_binding"]
+        if binding and (next_last != binding["account_key"] or
+                        (account_config and account_config.get("account_key") != binding["account_key"])):
+            raise ValueError("This journal is locked to a different MT5 account.")
         next_hidden = (
             _sanitize_hidden_builtin_fields(hidden_builtin_fields)
             if hidden_builtin_fields is not None
@@ -2587,6 +2796,8 @@ def save_journal_settings(
             else current["journal_timezone"]
         )
         payload = {
+            "mt5_binding": binding,
+            "pip_overrides": current["pip_overrides"],
             "last_account_key": next_last,
             "accounts": accounts,
             "hidden_builtin_fields": next_hidden,
@@ -2595,6 +2806,67 @@ def save_journal_settings(
         }
         _write_json(_journal_settings_file(jid), payload)
         return payload
+
+
+def recalculate_journal_pips(journal_id: str, sizes: dict[str, float | None], *,
+                             overrides: dict[str, float] | None = None,
+                             visible: bool | None = None, preview: bool = False) -> dict[str, Any]:
+    """Apply exact broker-symbol sizes to current prices under the journal lock."""
+    for key, size in [*sizes.items(), *(overrides or {}).items()]:
+        if not key.strip() or len(key) > 64 or (size is not None and not 1e-10 <= size <= 1e10):
+            raise ValueError("Invalid pip rule")
+    with _lock:
+        jid = _resolve_journal_id(journal_id)
+        settings = get_journal_settings(jid)
+        binding = settings.get("mt5_binding")
+        items = _read_journal_index(jid)
+        changes = []
+        for row in items:
+            symbol = row.get("symbol", "")
+            if symbol not in sizes or row.get("pip_manual"):
+                continue
+            if row.get("source") != "mt5" and "pip_manual" not in row and row.get("pips") is not None:
+                continue
+            if binding and row.get("account_key") and row["account_key"] != binding["account_key"]:
+                continue
+            eid = _sanitize_note_id(row.get("id"))
+            if not eid:
+                continue
+            path = _journal_book_dir(jid) / f"{eid}.json"
+            body = _read_json(path, None)
+            if not body or body.get("symbol") != symbol or body.get("pip_manual"):
+                continue
+            size = sizes[symbol]
+            entry, exit_price = body.get("entry_price"), body.get("exit_price")
+            pips = None
+            if size and entry is not None and exit_price is not None and body.get("side") in ("BUY", "SELL"):
+                move = Decimal(str(exit_price)) - Decimal(str(entry))
+                if body["side"] == "SELL":
+                    move = -move
+                pips = float((move / Decimal(str(size))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+            if body.get("pips") != pips or row.get("pips") != pips:
+                row["pips"] = body["pips"] = pips
+                changes.append((path, body))
+        if overrides is not None:
+            settings["pip_overrides"] = overrides
+        if visible is not None:
+            hidden = [k for k in settings["hidden_builtin_fields"] if k != "pips"]
+            settings["hidden_builtin_fields"] = hidden if visible else [*hidden, "pips"]
+        if not preview:
+            if overrides is not None or visible is not None:
+                # Keep the original account and field metadata byte-for-value, including legacy keys.
+                settings_file = _journal_settings_file(jid)
+                raw = _read_json(settings_file, {})
+                if overrides is not None:
+                    raw["pip_overrides"] = overrides
+                if visible is not None:
+                    raw["hidden_builtin_fields"] = settings["hidden_builtin_fields"]
+                _write_json(settings_file, raw)
+            for path, body in changes:
+                _write_json(path, body)
+            if changes:
+                _write_journal_index(items, jid)
+        return {"updated": len(changes), "settings": settings}
 
 
 def _has_user_journal_annotations(entry: dict[str, Any]) -> bool:
@@ -2620,6 +2892,7 @@ def bulk_sync_mt5_journal_entries(
     account_key: str,
     trades: list[dict[str, Any]],
     *,
+    terminal_path: str = "",
     prune_stale_open: bool = False,
     journal_id: str | None = None,
 ) -> dict[str, Any]:
@@ -2629,8 +2902,9 @@ def bulk_sync_mt5_journal_entries(
         book_dir = _journal_book_dir(jid)
         book_dir.mkdir(parents=True, exist_ok=True)
         clean_acct = str(account_key or "").strip()[:160]
-        if not clean_acct:
-            return {"entries": list_journal_entries(jid), "created": 0, "updated": 0}
+        _require_journal_terminal(get_journal_settings(jid), terminal_path, clean_acct)
+        if any(tr.get("account_key") and tr["account_key"] != clean_acct for tr in trades):
+            raise ValueError("Trade account differs from the journal account.")
 
         now_ms = int(time.time() * 1000)
         items = _read_journal_index(jid)
@@ -2652,7 +2926,7 @@ def bulk_sync_mt5_journal_entries(
                 body = {}
             full = _normalize_journal_record({**meta, **body}, eid)
             by_id[eid] = full
-            if full.get("account_key") == clean_acct and full.get("source_trade_id"):
+            if full.get("source") == "mt5" and full.get("account_key") == clean_acct and full.get("source_trade_id"):
                 sid = full["source_trade_id"]
                 by_source_id[sid] = full
                 if full.get("status") == "open" and sid.startswith("mt5:pos-"):
@@ -2711,7 +2985,6 @@ def bulk_sync_mt5_journal_entries(
                     "commission",
                     "swap",
                     "fee",
-                    "pips",
                     "open_time",
                     "close_time",
                     "traded_at",
@@ -2722,6 +2995,11 @@ def bulk_sync_mt5_journal_entries(
                 ):
                     if fld in raw_tr:
                         merged[fld] = raw_tr[fld]
+
+                if not merged.get("pip_manual"):
+                    merged["pips"] = raw_tr.get("pips")
+                if raw_tr.get("pip_rule"):
+                    merged["pip_rule"] = raw_tr["pip_rule"]
 
                 # Fill optional fields unless user explicitly edited them; mirror open-position clearings too.
                 was_open = existing.get("status") == "open"

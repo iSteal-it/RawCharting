@@ -27,3 +27,37 @@ test('a rejected chart note save does not block a later retry', async (t) => {
   await retry;
   assert.equal(count, 2);
 });
+
+test('note saves and deletion stay in order without blocking a different note', async t => {
+  const first = Promise.withResolvers();
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    calls.push(init.body ? JSON.parse(init.body).title : init.method);
+    if (calls.length === 1) await first.promise;
+    return Response.json({});
+  });
+  const save = (id, title) => api.saveNote({ id, title, content_html: '' });
+  const pending = [save('a', 'first'), save('a', 'second'), api.deleteNote('a')];
+  await save('b', 'independent');
+  assert.deepEqual(calls, ['first', 'independent']);
+  first.resolve();
+  await Promise.all(pending);
+  assert.deepEqual(calls, ['first', 'independent', 'second', 'DELETE']);
+});
+
+test('watchlist changes queue behind an earlier write and recover from failure', async t => {
+  const first = Promise.withResolvers();
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (_, init) => {
+    calls.push(JSON.parse(init.body).symbols);
+    if (calls.length === 1) return first.promise;
+    return Response.json({});
+  });
+  const failed = api.saveWatchlist({ symbols: ['EURUSD'] });
+  const latest = api.saveWatchlist({ symbols: ['GBPUSD'] });
+  assert.deepEqual(calls, [['EURUSD']]);
+  first.resolve(Response.json({}, { status: 500 }));
+  await assert.rejects(failed);
+  await latest;
+  assert.deepEqual(calls, [['EURUSD'], ['GBPUSD']]);
+});

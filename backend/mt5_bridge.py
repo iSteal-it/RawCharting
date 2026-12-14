@@ -270,7 +270,8 @@ class RawChartingMT5Error(RuntimeError):
 class RawChartingMT5Bridge:
     """Thread-serialized bridge that dynamically connects to MetaTrader 5 terminals."""
 
-    def __init__(self, terminal_path: str | None = None) -> None:
+    def __init__(self, terminal_path: str | None = None, *, journal_only: bool = False) -> None:
+        self._journal_only = journal_only
         self.fallback_terminal_path = os.path.abspath(terminal_path) if terminal_path else None
         self.terminal_path: str | None = None
         self.terminal_path_norm: str | None = None
@@ -526,7 +527,7 @@ class RawChartingMT5Bridge:
             self._detected_offset_ms = int(cached_sec) * 1000 if cached_sec is not None else None
             self._reset_server_clock()
 
-        if self.terminal_path:
+        if self.terminal_path and not self._journal_only:
             storage.upsert_terminal_metadata(
                 self.terminal_path,
                 {
@@ -686,7 +687,7 @@ class RawChartingMT5Bridge:
             if valid_hour_band and (advancing or abs(best_tick_ms - (utc_ms + nearest_hour_ms)) <= 120_000.0):
                 if self._detected_offset_ms != nearest_hour_ms:
                     self._detected_offset_ms = nearest_hour_ms
-                    if self._current_server:
+                    if self._current_server and not self._journal_only:
                         storage.save_server_offset(self._current_server, nearest_hour_ms // 1000)
 
             plausible_live = advancing or valid_hour_band
@@ -1566,6 +1567,9 @@ class RawChartingMT5Bridge:
                         utc_times, o_list, h_list, l_list, c_list, tv_list, rv_list
                     )
                 ]
+                if self._journal_only and "spread" in (rates.dtype.names or ()):
+                    for bar, spread in zip(bars, rates["spread"].tolist()):
+                        bar["spread_price"] = max(0, spread) * float(info.point)
             else:
                 bars = [
                     {
@@ -1631,8 +1635,10 @@ class RawChartingMT5Bridge:
         self,
         chart_targets: set[tuple[str, str]],
         watchlist_symbols: list[str],
+        alert_symbols: set[str] | None = None,
     ) -> dict[str, Any]:
-        """Query ONLY the active chart target(s) and saved watchlist symbols."""
+        """Poll chart, watchlist and subscribed price alerts."""
+        alert_prices: dict[str, float] = {}
         status = self._ensure_connected_sync()
         max_tick_ms = 0
 
@@ -1656,6 +1662,8 @@ class RawChartingMT5Bridge:
                     else:
                         live_price = float(tick.bid if tick.bid > 0 else (tick.last if tick.last > 0 else 0.0))
 
+                if alert_symbols and symbol in alert_symbols and live_price and live_price > 0:
+                    alert_prices[symbol] = live_price
                 raw_tick_ms = tick_ms if tick_ms > 0 else (int(tick.time) * 1000 if tick is not None else 0)
 
                 if spec.unit == "s":
@@ -1769,6 +1777,20 @@ class RawChartingMT5Bridge:
                     },
                 }
             except RawChartingMT5Error:
+                continue
+
+        # Off-chart alerts only need a quote, never historical bars.
+        for symbol in (alert_symbols or set()) - alert_prices.keys():
+            try:
+                info = self._ensure_symbol_selected_sync(symbol)
+                tick = mt5.symbol_info_tick(info.name)
+                if tick is not None:
+                    price = tick.last if getattr(info, "chart_mode", 0) == 1 or tick.bid <= 0 else tick.bid
+                    if price <= 0:
+                        price = tick.bid
+                    if price > 0:
+                        alert_prices[symbol] = float(price)
+            except Exception:
                 continue
 
         watchlist_items: list[dict[str, Any]] = []
@@ -1962,6 +1984,7 @@ class RawChartingMT5Bridge:
         return {
             "status": status,
             "chart_updates": chart_updates,
+            "alert_prices": alert_prices,
             "watchlist_items": watchlist_items,
             "watchlist_partial": watchlist_aborted,
         }
@@ -2756,7 +2779,7 @@ class RawChartingMT5Bridge:
             p_sl = float(getattr(pos, "sl", 0.0) or 0.0)
             p_tp = float(getattr(pos, "tp", 0.0) or 0.0)
             updates[pid] = (p_sl if p_sl > 0 else None, p_tp if p_tp > 0 else None)
-        if updates:
+        if updates and not self._journal_only:
             try:
                 storage.upsert_mt5_sltp_cache(acct_login, server, updates)
             except Exception:
@@ -2923,3 +2946,78 @@ class RawChartingMT5Bridge:
 
     def shutdown_sync(self) -> None:
         self._force_shutdown()
+
+
+# The MT5 module has one connection per process. Only the journal worker calls this.
+_journal_bridge: RawChartingMT5Bridge | None = None
+
+
+def read_journal_terminal(path: str, history: tuple[str, int, int, bool] | dict | None):
+    global _journal_bridge
+    try:
+        raw, norm = _validate_terminal_path(path)
+        if _journal_bridge is None:
+            _journal_bridge = RawChartingMT5Bridge(journal_only=True)
+        reader = _journal_bridge
+        if reader.terminal_path_norm != norm:
+            reader._force_shutdown()
+            reader._current_server = ""
+            reader._detected_offset_ms = None
+            reader._set_target_terminal(raw, pinned=True)
+        # The bridge checks the running PID and installation before attaching.
+        if history is None:
+            return reader.get_status_sync(), None
+        if isinstance(history, dict):
+            status = reader.get_status_sync()
+            if (not status.get("connected") or
+                    f"{status.get('account_login')}|{status.get('server')}" != history["account"]):
+                raise RawChartingMT5Error("ACCOUNT_CHANGED", "Connect the account locked to this journal.")
+            if "equity" in history:
+                step = history["step"]
+                interval = step * 60000
+                tf = f"{step}m" if step < 60 else f"{step//60}h"
+                quotes = {}
+                for symbol, (start, end) in history["equity"].items():
+                    chart = reader.get_bars_sync(symbol, tf, (end-start)//interval+3, end)
+                    info = mt5.symbol_info(symbol)
+                    after = reader._verify_terminal_identity()
+                    if (chart["resolved_symbol"] != symbol or
+                            any(after[k] != status.get(k) for k in ("account_login", "server"))):
+                        raise RawChartingMT5Error("ACCOUNT_CHANGED", "Exact journal symbol or account unavailable.")
+                    size = getattr(info, "trade_tick_size", 0) or 0
+                    tick = getattr(info, "trade_tick_value", 0) or 0
+                    quotes[symbol] = {
+                        "factor": tick / size if size > 0 and tick > 0 else None,
+                        "prices": [[bar["time"]+interval, bar["close"], bar.get("spread_price", 0)] for bar in chart["bars"]
+                                   if start < bar["time"]+interval <= end],
+                    }
+                return {"step": step, "quotes": quotes}, None
+            start, end = history["start"], history["end"]
+            tf = history.get("timeframe", "1m")
+            interval = parse_timeframe(tf).seconds * 1000
+            count = (end - start) // interval + 3
+            if count > 50000:
+                raise RawChartingMT5Error("RANGE", "Replay supports up to 50,000 candles. Choose a longer timeframe.")
+            # Native daily candles retain MT5 server dates. Intraday times are already UTC.
+            daily = tf == "1D"
+            until = reader._utc_ms_to_server_ms(end) if daily else end
+            chart = reader.get_bars_sync(history["symbol"], tf, count, until)
+            after = reader._verify_terminal_identity()
+            if (chart["resolved_symbol"] != history["symbol"] or
+                    any(after[k] != status.get(k) for k in ("account_login", "server"))):
+                raise RawChartingMT5Error("ACCOUNT_CHANGED", "Exact journal symbol or account unavailable.")
+            server_start = reader._utc_ms_to_server_ms(start)
+            first = reader._server_ms_to_utc_ms(server_start // interval * interval)
+            bars = []
+            for bar in chart["bars"]:
+                stamp = reader._server_ms_to_utc_ms(bar["time"]) if daily else bar["time"]
+                if first <= stamp <= end:
+                    bars.append({**bar, "time": stamp})
+            return {"bars": bars, "timeframe": tf}, None
+        result = reader.get_trade_history_sync(*history)
+        account = reader._verify_terminal_identity()
+        if any(account[k] != result.get(k) for k in ("account_login", "server")):
+            raise RawChartingMT5Error("ACCOUNT_CHANGED", "MT5 account changed during import.")
+        return result, None
+    except RawChartingMT5Error as exc:
+        return None, {"code": exc.code, "message": exc.message}

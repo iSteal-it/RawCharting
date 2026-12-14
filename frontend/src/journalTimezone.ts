@@ -160,24 +160,35 @@ export function formatBrokerOffsetLabel(brokerOffsetMs?: number | null): string 
 }
 
 /** Return the browser's detected local IANA timezone identifier. */
+let localZone = 'Etc/UTC';
+let localCheckedAt = -Infinity;
 export function getLocalSystemTimeZone(): string {
+  const now = Date.now();
+  if (now >= localCheckedAt && now - localCheckedAt < 30000) return localZone;
+  localCheckedAt = now;
   try {
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    if (tz && isValidIanaTimeZone(tz)) return tz;
+    if (tz && isValidIanaTimeZone(tz)) localZone = tz;
   } catch {
     // ignore
   }
-  return 'Etc/UTC';
+  return localZone;
 }
 
+const validZones = new Map<string,boolean>();
 /** Check whether an IANA zone string is supported by Intl.DateTimeFormat. */
 export function isValidIanaTimeZone(tz: string): boolean {
   const clean = (tz || '').trim();
   if (!clean) return false;
+  const cached=validZones.get(clean);
+  if(cached!==undefined)return cached;
+  if(validZones.size>=256)validZones.clear();
   try {
-    new Intl.DateTimeFormat('en-US', { timeZone: clean }).format(0);
+    getPartsFormatter(clean);
+    validZones.set(clean,true);
     return true;
   } catch {
+    validZones.set(clean,false);
     return false;
   }
 }
@@ -376,7 +387,9 @@ export function formatInZoneClockTime(
 
 /** Format timestamp as YYYY-MM-DD in `timeZone`. */
 export function formatInZoneDateInput(tsMs: number, timeZone?: string): string {
-  const p = getZonedDateParts(tsMs, timeZone);
+  return dateKeyFromParts(getZonedDateParts(tsMs, timeZone));
+}
+export function dateKeyFromParts(p: ZonedDateParts): string {
   return `${p.year}-${String(p.month).padStart(2, '0')}-${String(p.day).padStart(2, '0')}`;
 }
 

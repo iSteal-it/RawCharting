@@ -9,15 +9,19 @@ export interface OhlcStatuslineMarket {
 }
 
 export interface OhlcStatuslineDeps {
+  visibilityKey?: string;
   container: HTMLElement;
   chart: Vela;
   getMarket: () => OhlcStatuslineMarket;
   getStatus: () => Mt5Status | null;
   getLatestRawBar?: () => OHLCV | null;
   extraShiftEl?: HTMLElement | null;
+  brokerShiftEl?: HTMLElement | null;
 }
 
 export interface OhlcStatuslineHandle {
+  isVisible: () => boolean;
+  setVisible: (visible: boolean) => void;
   refresh: () => void;
   refreshMarket: () => void;
   refreshStatus: () => void;
@@ -317,8 +321,8 @@ export function createOhlcStatusline(deps: OhlcStatuslineDeps): OhlcStatuslineHa
     root.classList.toggle('ohlc-compact', compact);
     root.classList.toggle('ohlc-stacked', stacked);
     const h = root.offsetHeight;
-    if (h > 0) {
-      const extraEl = deps.extraShiftEl;
+    if (h > 0 || root.hidden) {
+      const extraEl = deps.brokerShiftEl?.offsetHeight ? deps.brokerShiftEl : deps.extraShiftEl;
       const extraVisible =
         Boolean(extraEl) && !extraEl!.classList.contains('hidden') && extraEl!.offsetHeight > 0;
       const nearTopLeftDock =
@@ -470,6 +474,7 @@ export function createOhlcStatusline(deps: OhlcStatuslineDeps): OhlcStatuslineHa
     : null;
   ro?.observe(container);
   ro?.observe(root);
+  if (deps.brokerShiftEl) ro?.observe(deps.brokerShiftEl);
   if (deps.extraShiftEl) {
     ro?.observe(deps.extraShiftEl);
   }
@@ -591,9 +596,33 @@ export function createOhlcStatusline(deps: OhlcStatuslineDeps): OhlcStatuslineHa
     }),
   ];
 
+  function setVisible(visible: boolean) {
+    root.hidden = !visible;
+    syncLegendShift();
+  }
+  if (deps.visibilityKey) {
+    try { root.hidden = localStorage.getItem(deps.visibilityKey) === 'false'; }
+    catch { /* Default to visible when storage is unavailable. */ }
+  }
+  chart.renderer.setSettingsSections([{
+    id: 'status-line', title: 'Status line',
+    rows: [{
+      kind: 'toggle', id: 'symbol-ohlc', label: 'Show symbol and OHLC',
+      get: () => !root.hidden,
+      set: (visible: boolean) => {
+        setVisible(visible);
+        if (deps.visibilityKey) {
+          try { localStorage.setItem(deps.visibilityKey, String(visible)); }
+          catch { /* Keep the change for this session. */ }
+        }
+      },
+    }],
+  }]);
   refreshAll();
 
   return {
+    isVisible: () => !root.hidden,
+    setVisible,
     refresh: refreshAll,
     refreshMarket: () => {
       renderMarketAndStatus();

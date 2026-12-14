@@ -66,6 +66,7 @@ export interface WatchlistPanelHandle {
   setOpen: (open: boolean) => void;
   onTicks: (items: WatchlistTick[]) => void;
   clearTicks: () => void;
+  setTradeActivity: (positions: readonly {symbol:string; side:string}[], orders: readonly {symbol:string}[]) => void;
   setActiveSymbol: (symbol: string) => void;
   getSymbols: () => string[];
   getStructuredSummary: () => {
@@ -121,8 +122,33 @@ interface StoredWatchlistMirror {
 
 interface RowDomRefs {
   rowEl: HTMLDivElement;
+  activity: HTMLSpanElement;
   cells: Map<WatchlistColumnKey, HTMLSpanElement>;
   lastTick: WatchlistTick | undefined;
+}
+
+type TradeCounts = { buy: number; sell: number; pending: number };
+
+function paintTradeActivity(node: HTMLSpanElement, counts?: TradeCounts) {
+  node.replaceChildren();
+  if (!counts) return;
+  const icons = {
+    buy: '<path d="M7 12V2m-4 4 4-4 4 4"/>',
+    sell: '<path d="M7 2v10m-4-4 4 4 4-4"/>',
+    pending: '<circle cx="7" cy="7" r="5.4"/><path d="M7 4v3l2 1.3"/>',
+  };
+  for (const kind of ['buy','sell','pending'] as const) {
+    const count = counts[kind];
+    if (!count) continue;
+    const icon = document.createElement('span');
+    icon.className = 'wl-trade-icon wl-trade-' + kind;
+    icon.title = count + (kind === 'pending' ? ' pending order' : ' open ' + kind + ' position') +
+      (count === 1 ? '' : 's');
+    icon.setAttribute('role','img');
+    icon.setAttribute('aria-label',icon.title);
+    icon.innerHTML = '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + icons[kind] + '</svg>';
+    node.append(icon);
+  }
 }
 
 function watchlistTickVisualEqual(
@@ -415,6 +441,26 @@ export function initWatchlistPanel(deps: WatchlistPanelDeps): WatchlistPanelHand
 
   const tickMap = new Map<string, WatchlistTick>();
   const rowDomMap = new Map<string, RowDomRefs>();
+  let activityBySymbol = new Map<string, TradeCounts>();
+
+  const setTradeActivity: WatchlistPanelHandle['setTradeActivity'] = (positions, orders) => {
+    if (!positions.length && !orders.length && !activityBySymbol.size) return;
+    const next = new Map<string, TradeCounts>();
+    function add(symbol: string, kind: keyof TradeCounts) {
+      const counts = next.get(symbol) ?? {buy:0, sell:0, pending:0};
+      counts[kind]++;
+      next.set(symbol, counts);
+    }
+    for (const p of positions) add(p.symbol, p.side.toUpperCase() === 'BUY' ? 'buy' : 'sell');
+    for (const o of orders) add(o.symbol, 'pending');
+    for (const symbol of new Set([...activityBySymbol.keys(), ...next.keys()])) {
+      const before = activityBySymbol.get(symbol), after = next.get(symbol);
+      if (before?.buy === after?.buy && before?.sell === after?.sell && before?.pending === after?.pending) continue;
+      const row = rowDomMap.get(symbol);
+      if (row) paintTradeActivity(row.activity, after);
+    }
+    activityBySymbol = next;
+  };
   let isOpen = !ui.panel.classList.contains('hidden');
   let dirtyTicks = false;
   let lastColumnsHeaderSig = '';
@@ -422,6 +468,13 @@ export function initWatchlistPanel(deps: WatchlistPanelDeps): WatchlistPanelHand
   let targetSectionId: string | null = null;
   let editingSectionId: string | null = null;
   let searchTimer: number | null = null;
+  let searchVersion = 0;
+  function resetSearchResults() {
+    if (searchTimer !== null) clearTimeout(searchTimer);
+    lastSearchSymbols = [];
+    ui.searchResults.replaceChildren();
+    return ++searchVersion;
+  }
   let lastSearchSymbols: Array<{ name: string; description: string }> = [];
 
   let dragState: {
@@ -706,7 +759,7 @@ export function initWatchlistPanel(deps: WatchlistPanelDeps): WatchlistPanelHand
     syncTargetSectionBadge();
     ui.addBox.classList.remove('hidden');
     ui.searchInput.value = '';
-    ui.searchResults.innerHTML = '';
+    resetSearchResults();
     ui.searchInput.focus();
   }
 
@@ -1670,7 +1723,8 @@ export function initWatchlistPanel(deps: WatchlistPanelDeps): WatchlistPanelHand
     const active = getActiveList();
     const items = active.items;
     const listRect = ui.list.getBoundingClientRect();
-    const visibleEls = Array.from(ui.list.querySelectorAll<HTMLElement>('[data-wl-idx]'));
+    const visibleEls = Array.from(ui.list.querySelectorAll<HTMLElement>('[data-wl-idx]'))
+      .sort((a, b) => Number(a.dataset.wlIdx) - Number(b.dataset.wlIdx));
 
     clearDropIndicators();
     if (visibleEls.length === 0) return;
@@ -1760,7 +1814,7 @@ export function initWatchlistPanel(deps: WatchlistPanelDeps): WatchlistPanelHand
       candidates.push({ insertIdx, y });
     };
 
-    addCandidate(0, visibleEls[0].getBoundingClientRect().top);
+    addCandidate(Number(visibleEls[0].dataset.wlIdx), visibleEls[0].getBoundingClientRect().top);
     for (const el of visibleEls) {
       const idx = Number(el.dataset.wlIdx);
       const rect = el.getBoundingClientRect();
@@ -1770,7 +1824,10 @@ export function initWatchlistPanel(deps: WatchlistPanelDeps): WatchlistPanelHand
         addCandidate(idx, rect.top);
       }
     }
-    addCandidate(items.length, visibleEls[visibleEls.length - 1].getBoundingClientRect().bottom);
+    const last = visibleEls[visibleEls.length - 1];
+    const lastIndex = Number(last.dataset.wlIdx);
+    addCandidate(last.dataset.wlCollapsed === 'true' ? findSectionEndIndex(items, lastIndex) : lastIndex + 1,
+      last.getBoundingClientRect().bottom);
 
     let best: { insertIdx: number; y: number } | null = null;
     let bestDist = Infinity;
@@ -1802,6 +1859,7 @@ export function initWatchlistPanel(deps: WatchlistPanelDeps): WatchlistPanelHand
     }
     if (delta !== 0) {
       ui.list.scrollTop += delta;
+      refreshWindow();
       updateDropTarget(y);
     }
     dragState.rafId = requestAnimationFrame(runDragAutoScroll);
@@ -2216,7 +2274,13 @@ export function initWatchlistPanel(deps: WatchlistPanelDeps): WatchlistPanelHand
     const symEl = document.createElement('span');
     symEl.className = 'wl-sym';
     symEl.textContent = item.symbol;
-    symCell.appendChild(symEl);
+    const symbolLine = document.createElement('span');
+    symbolLine.className = 'wl-symbol-line';
+    const activity = document.createElement('span');
+    activity.className = 'wl-trade-activity';
+    paintTradeActivity(activity, activityBySymbol.get(item.symbol));
+    symbolLine.append(symEl, activity);
+    symCell.appendChild(symbolLine);
 
     if (item.label) {
       const labelPill = document.createElement('span');
@@ -2299,9 +2363,48 @@ export function initWatchlistPanel(deps: WatchlistPanelDeps): WatchlistPanelHand
       startPointerDrag(ev, 'symbol', itemIdx, row);
     });
 
-    rowDomMap.set(item.symbol, { rowEl: row, cells, lastTick: tick });
+    rowDomMap.set(item.symbol, { rowEl: row, activity, cells, lastTick: tick });
     return row;
   }
+
+  // Keep original item indices for drag/drop and skip symbols in collapsed sections.
+  const virtualHeight = 48;
+  let visibleIndices: number[] = [];
+  const mountedRows = new Map<number, HTMLElement>();
+  let windowFrame = 0;
+  function refreshWindow() {
+    if (visibleIndices.length <= 100) return;
+    const items = getActiveList().items;
+    const first = Math.max(0, Math.floor(ui.list.scrollTop / virtualHeight) - 5);
+    const end = Math.min(visibleIndices.length,
+      Math.ceil((ui.list.scrollTop + ui.list.clientHeight) / virtualHeight) + 5);
+    for (const [i, row] of mountedRows) {
+      if (i >= first && i < end) continue;
+      if (row === dragState?.sourceEl || row.contains(document.activeElement)) continue;
+      if (row.dataset.wlSymbol) rowDomMap.delete(row.dataset.wlSymbol);
+      row.remove();
+      mountedRows.delete(i);
+    }
+    for (let i = first; i < end; i++) {
+      if (mountedRows.has(i)) continue;
+      const index = visibleIndices[i];
+      const item = items[index];
+      const row = item.type === 'section' ? renderSectionHeader(item, index) : renderSymbolRow(item, index);
+      Object.assign(row.style, { position:'absolute', left:'0', right:'0', top:i * virtualHeight + 'px',
+        height:virtualHeight + 'px', boxSizing:'border-box' });
+      mountedRows.set(i, row);
+      ui.list.append(row);
+    }
+  }
+  function scheduleWindow() {
+    if (windowFrame || visibleIndices.length <= 100) return;
+    windowFrame = requestAnimationFrame(() => {
+      windowFrame = 0;
+      refreshWindow();
+    });
+  }
+  ui.list.addEventListener('scroll', scheduleWindow, {passive:true});
+  new ResizeObserver(scheduleWindow).observe(ui.list);
 
   function renderWatchlist(): void {
     if (dragState?.active) return;
@@ -2317,6 +2420,8 @@ export function initWatchlistPanel(deps: WatchlistPanelDeps): WatchlistPanelHand
 
     ui.list.innerHTML = '';
     rowDomMap.clear();
+    visibleIndices = [];
+    mountedRows.clear();
 
     if (items.length === 0) {
       const empty = document.createElement('div');
@@ -2341,42 +2446,31 @@ export function initWatchlistPanel(deps: WatchlistPanelDeps): WatchlistPanelHand
       return;
     }
 
-    // Group items into chunks: optional leading unsectioned chunk + sections
-    interface Chunk {
-      section: { item: WatchlistSectionItem; index: number } | null;
-      symbols: Array<{ item: WatchlistSymbolItem; index: number }>;
+    let collapsed = false;
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (item.type === 'section') collapsed = !!item.collapsed;
+      else if (collapsed) continue;
+      visibleIndices.push(i);
     }
-    const chunks: Chunk[] = [];
-    let currentChunk: Chunk = { section: null, symbols: [] };
-
-    for (let i = 0; i < items.length; i += 1) {
-      const it = items[i];
-      if (it.type === 'section') {
-        if (currentChunk.section !== null || currentChunk.symbols.length > 0) {
-          chunks.push(currentChunk);
-        }
-        currentChunk = { section: { item: it, index: i }, symbols: [] };
-      } else {
-        currentChunk.symbols.push({ item: it, index: i });
+    if (visibleIndices.length > 100) {
+      const spacer = document.createElement('div');
+      spacer.style.height = visibleIndices.length * virtualHeight + 'px';
+      spacer.setAttribute('aria-hidden', 'true');
+      ui.list.append(spacer);
+      const edit = editingSectionId ? visibleIndices.findIndex(i => {
+        const item = items[i];
+        return item.type === 'section' && item.id === editingSectionId;
+      }) : -1;
+      ui.list.scrollTop = edit >= 0 ? edit * virtualHeight : prevScroll;
+      refreshWindow();
+    } else {
+      for (const i of visibleIndices) {
+        const item = items[i];
+        ui.list.append(item.type === 'section' ? renderSectionHeader(item, i) : renderSymbolRow(item, i));
       }
+      ui.list.scrollTop = prevScroll;
     }
-    if (currentChunk.section !== null || currentChunk.symbols.length > 0) {
-      chunks.push(currentChunk);
-    }
-
-    for (const chunk of chunks) {
-      if (chunk.section) {
-        ui.list.appendChild(
-          renderSectionHeader(chunk.section.item, chunk.section.index),
-        );
-        if (chunk.section.item.collapsed) continue;
-      }
-      for (const entry of chunk.symbols) {
-        ui.list.appendChild(renderSymbolRow(entry.item, entry.index));
-      }
-    }
-
-    ui.list.scrollTop = prevScroll;
   }
 
   function updatePricesInPlace(): void {
@@ -2464,16 +2558,13 @@ export function initWatchlistPanel(deps: WatchlistPanelDeps): WatchlistPanelHand
   });
 
   ui.searchInput.addEventListener('input', () => {
-    if (searchTimer !== null) clearTimeout(searchTimer);
+    const version = resetSearchResults();
     const q = ui.searchInput.value.trim();
+    if (!q) return;
     searchTimer = window.setTimeout(async () => {
-      if (!q) {
-        lastSearchSymbols = [];
-        ui.searchResults.innerHTML = '';
-        return;
-      }
       try {
         const res = await api.getSymbols(q);
+        if (version !== searchVersion) return;
         lastSearchSymbols = res.symbols.slice(0, 12);
         const existingSet = new Set(getActiveSymbols());
         ui.searchResults.innerHTML = '';
@@ -2503,6 +2594,7 @@ export function initWatchlistPanel(deps: WatchlistPanelDeps): WatchlistPanelHand
           ui.searchResults.appendChild(item);
         }
       } catch {
+        if (version !== searchVersion) return;
         lastSearchSymbols = [];
         ui.searchResults.innerHTML = '';
       }
@@ -2583,7 +2675,7 @@ export function initWatchlistPanel(deps: WatchlistPanelDeps): WatchlistPanelHand
       isOpen = open;
       if (open && dirtyTicks) {
         dirtyTicks = false;
-        if (rowDomMap.size === 0 && getActiveSymbols().length > 0) {
+        if (!ui.list.childElementCount && getActiveSymbols().length > 0) {
           renderWatchlist();
         } else {
           updatePricesInPlace();
@@ -2599,12 +2691,13 @@ export function initWatchlistPanel(deps: WatchlistPanelDeps): WatchlistPanelHand
         return;
       }
       dirtyTicks = false;
-      if (rowDomMap.size === 0 && getActiveSymbols().length > 0) {
+      if (!ui.list.childElementCount && getActiveSymbols().length > 0) {
         renderWatchlist();
       } else {
         updatePricesInPlace();
       }
     },
+    setTradeActivity,
     clearTicks: () => {
       tickMap.clear();
       updatePricesInPlace();

@@ -6,14 +6,16 @@ const key = 'rawcharting.panels.v1';
 const byId = (id: string) => document.getElementById(id)!;
 const name = (edge: Edge) => edge[0].toUpperCase() + edge.slice(1);
 const names: Record<string, string> = {
+  'rail-calendar-btn': 'Economic calendar', 'chart-grid-btn': 'Chart layouts',
   'symbol-picker-btn': 'Symbol search', 'timeframe-group': 'Timeframes',
   'chart-style-btn': 'Chart style', 'indicators-btn': 'Indicators', 'replay-toggle-btn': 'Replay',
   'undo-drawing-btn': 'Undo', 'redo-drawing-btn': 'Redo', 'toggle-drawings-btn': 'Drawing visibility',
-  'clear-drawings-btn': 'Clear drawings', 'trade-history-btn': 'Trade history',
+  'clear-drawings-only-btn': 'Clear drawings only',
+  'clear-drawings-btn': 'Clear drawings and chart notes', 'trade-history-btn': 'Trade history',
   'chart-settings-btn': 'Chart settings', 'rail-watchlist-btn': 'Watchlist', 'rail-news-btn': 'News',
-  'rail-gemini-btn': 'AI', 'rail-notes-btn': 'Notes', 'rail-journal-btn': 'Journal',
+  'rail-alerts-btn': 'Price alerts', 'rail-gemini-btn': 'AI', 'rail-notes-btn': 'Notes', 'rail-journal-btn': 'Journal',
   'rail-update-btn': 'Updates', 'theme-toggle-btn': 'Light / dark theme',
-  'tz-quick-group': 'Quick time zones', 'live-demo-toggle-btn': 'Demo trading',
+  'tz-quick-group': 'Quick time zones', 'live-demo-toggle-btn': 'Trading account',
   'status-pill': 'MT5 connection', 'tz-picker-btn': 'Clock and time zone',
 };
 
@@ -47,7 +49,7 @@ export function initPanels(chart: Vela, theme: VelaTheme, resetWorkspace: () => 
   app.append(parked);
   for (const id of Object.keys(names)) {
     const node = byId(id);
-    const tool = id === 'chart-style-btn' ? node.parentElement! : node;
+    const tool = id === 'chart-style-btn' || id === 'live-demo-toggle-btn' ? node.parentElement! : node;
     tool.dataset.control = id;
     tools.set(id, tool);
     parked.append(tool);
@@ -138,7 +140,7 @@ export function initPanels(chart: Vela, theme: VelaTheme, resetWorkspace: () => 
     area.dataset.drawer = layout.drawer;
     area.classList.toggle('custom-width', Boolean(layout.drawerWidth));
     // A hidden launcher must not leave a panel stranded.
-    for (const id of ['rail-watchlist-btn','rail-news-btn','rail-gemini-btn','rail-notes-btn','rail-journal-btn']) {
+    for (const id of ['rail-watchlist-btn','rail-alerts-btn','rail-calendar-btn','rail-news-btn','rail-gemini-btn','rail-notes-btn','rail-journal-btn']) {
       const launcher = byId(id);
       if (parked.contains(launcher) && launcher.getAttribute('aria-pressed') === 'true') launcher.click();
     }

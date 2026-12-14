@@ -3,6 +3,7 @@ import {
   type RendererLayerArgs,
 } from '@luxalgo/vela';
 import type { ChartNoteCardRecord } from './api';
+import { noteOrigin } from './chartPlacement';
 import { showAppToast } from './buttonFeedback';
 import {
   attachRichNoteEditor,
@@ -84,6 +85,14 @@ let latestLayerCanvas: HTMLCanvasElement | null = null;
 let latestLayerArgs: RendererLayerArgs | null = null;
 const frameSubscribers = new Set<(canvas: HTMLCanvasElement, args: RendererLayerArgs) => void>();
 
+export function subscribeChartCoordinates(onFrame: (canvas: HTMLCanvasElement, args: RendererLayerArgs) => void) {
+  frameSubscribers.add(onFrame);
+  const refresh = () => {
+    if (latestLayerCanvas && latestLayerArgs) onFrame(latestLayerCanvas, latestLayerArgs);
+  };
+  return { refresh, destroy: () => frameSubscribers.delete(onFrame) };
+}
+
 export function ensureChartNoteCoordLayer(): void {
   if (layerRegistered) return;
   layerRegistered = true;
@@ -120,27 +129,35 @@ export function ensureChartNoteCoordLayer(): void {
   });
 }
 
-export function projectClientPointToChart(
-  clientX: number,
-  clientY: number,
-  cardW = DEFAULT_W,
-  cardH = DEFAULT_H,
-): { time: number; price: number; paneId: string } | null {
+function notePlacement(clientX: number, clientY: number) {
   if (!latestLayerCanvas || !latestLayerArgs) return null;
   const rect = latestLayerCanvas.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0) return null;
 
-  const { coords, scale, bounds } = latestLayerArgs;
-  const rightAxisReserve = 78;
-  const maxPlotX = Math.max(8, coords.width - rightAxisReserve - clampWidth(cardW));
-  const localX = clamp(clientX - rect.left, 8, maxPlotX);
-  const minY = bounds.top + 8;
-  const maxY = Math.max(minY, bounds.top + bounds.height - clampHeight(cardH) - 10);
-  const localY = clamp(clientY - rect.top, minY, maxY);
+  const { coords, bounds } = latestLayerArgs;
+  const origin = noteOrigin(
+    clientX - rect.left, clientY - rect.top, coords.width, bounds.top, bounds.height,
+  );
+  return { origin, rect, args: latestLayerArgs };
+}
 
-  const logical = coords.xToLogical(localX);
+export function notePreviewOrigin(x: number, y: number) {
+  const placement = notePlacement(x, y);
+  if (!placement) return { x, y };
+  const { rect, origin } = placement;
+  return { x: rect.left + origin.x, y: rect.top + origin.y };
+}
+
+export function projectClientPointToChart(
+  clientX: number,
+  clientY: number,
+): { time: number; price: number; paneId: string } | null {
+  const placement = notePlacement(clientX, clientY);
+  if (!placement) return null;
+  const { origin, args: { coords, scale, bounds } } = placement;
+  const logical = coords.xToLogical(origin.x);
   const time = coords.logicalToTime(logical);
-  const price = coords.yToPrice(localY, scale, bounds);
+  const price = coords.yToPrice(origin.y, scale, bounds);
   if (!Number.isFinite(time) || !Number.isFinite(price)) return null;
   return { time, price, paneId: 'price' };
 }
@@ -174,6 +191,8 @@ export function createChartNoteOverlay(deps: ChartNoteOverlayDeps): ChartNoteOve
   layerEl.className = 'chart-notes-layer';
   deps.chartContainer.appendChild(layerEl);
 
+  // Persist all anchors even while their editors are outside the chart viewport.
+  const records = new Map<string, ChartNoteCardRecord>();
   const runtimes = new Map<string, MountedCardRuntime>();
   const linkedSyncTimers = new Map<string, number>();
   let cardsVisible = true;
@@ -279,7 +298,7 @@ export function createChartNoteOverlay(deps: ChartNoteOverlayDeps): ChartNoteOve
   }
 
   function positionAllCards(canvas: HTMLCanvasElement, args: RendererLayerArgs): void {
-    if (!cardsVisible || runtimes.size === 0) {
+    if (!cardsVisible || records.size === 0) {
       if (layerEl.style.display !== 'none' && !cardsVisible) {
         layerEl.style.display = 'none';
       }
@@ -291,26 +310,25 @@ export function createChartNoteOverlay(deps: ChartNoteOverlayDeps): ChartNoteOve
 
     const { coords, scale, bounds } = args;
     syncLayerBox(canvas, coords.width, coords.height);
-    for (const rt of runtimes.values()) {
-      if (rt.isInteracting) continue;
-      const x = coords.timeToX(rt.record.time);
-      const y = coords.priceToY(rt.record.price, scale, bounds);
-      const outOfBounds =
-        !Number.isFinite(x) ||
-        !Number.isFinite(y) ||
-        x < -rt.record.w - 40 ||
-        x > coords.width + 40 ||
-        y < -rt.record.h - 40 ||
-        y > bounds.top + bounds.height + 40;
-
-      if (outOfBounds) {
-        if (rt.lastDisplay !== 'none') {
-          rt.el.style.display = 'none';
-          rt.lastDisplay = 'none';
+    for (const record of records.values()) {
+      let rt = runtimes.get(record.id);
+      if (rt?.isInteracting) continue;
+      const x = coords.timeToX(record.time);
+      const y = coords.priceToY(record.price, scale, bounds);
+      const margin = rt ? 120 : 40;
+      if (!Number.isFinite(x) || !Number.isFinite(y) ||
+          x < -record.w - margin || x > coords.width + margin ||
+          y < -record.h - margin || y > bounds.top + bounds.height + margin) {
+        if (rt && !rt.isEditing && !rt.el.contains(document.activeElement)) {
+          syncRecordHtml(rt);
+          flushLinkedNoteSyncForCard(record.id);
+          rt.richEditor.destroy();
+          rt.el.remove();
+          runtimes.delete(record.id);
         }
         continue;
       }
-
+      rt ??= mountCard(record);
       if (rt.lastDisplay !== 'flex') {
         rt.el.style.display = 'flex';
         rt.lastDisplay = 'flex';
@@ -344,6 +362,7 @@ export function createChartNoteOverlay(deps: ChartNoteOverlayDeps): ChartNoteOve
     }
     rt.richEditor.destroy();
     rt.el.remove();
+    records.delete(cardId);
     runtimes.delete(cardId);
     flushCardsChangedNow();
     showAppToast('Note removed from chart', 'neutral', 1100);
@@ -689,12 +708,12 @@ export function createChartNoteOverlay(deps: ChartNoteOverlayDeps): ChartNoteOve
         }
         const cr = latestLayerCanvas.getBoundingClientRect();
         const cur = latestLayerArgs;
-        const maxX = Math.max(4, cur.coords.width - 52);
-        const minY = cur.bounds.top + 4;
-        const maxY = Math.max(minY, cur.bounds.top + cur.bounds.height - 34);
-
-        const nextX = Math.round(clamp(moveEv.clientX - cr.left - grabOffsetX, 4 - Math.round(rt.record.w * 0.5), maxX));
-        const nextY = Math.round(clamp(moveEv.clientY - cr.top - grabOffsetY, minY, maxY));
+        const origin = noteOrigin(
+          moveEv.clientX - cr.left - grabOffsetX, moveEv.clientY - cr.top - grabOffsetY,
+          cur.coords.width, cur.bounds.top, cur.bounds.height, 4 - Math.round(rt.record.w * 0.5),
+        );
+        const nextX = Math.round(origin.x);
+        const nextY = Math.round(origin.y);
 
         const transform = `translate3d(${nextX}px, ${nextY}px, 0)`;
         rt.el.style.transform = transform;
@@ -840,9 +859,6 @@ export function createChartNoteOverlay(deps: ChartNoteOverlayDeps): ChartNoteOve
     }
 
     runtimes.set(record.id, rt);
-    if (latestLayerCanvas && latestLayerArgs) {
-      positionAllCards(latestLayerCanvas, latestLayerArgs);
-    }
     return rt;
   }
 
@@ -890,7 +906,7 @@ export function createChartNoteOverlay(deps: ChartNoteOverlayDeps): ChartNoteOve
     clearAllInternal();
     for (const raw of cards) {
       if (!Number.isFinite(raw.time) || !Number.isFinite(raw.price)) continue;
-      const cleanHtml = sanitizeNoteHtml(raw.contentHtml || '');
+      const cleanHtml = raw.contentHtml || ''; // setHtml sanitizes on mount.
       const hasSnap = cleanHtml.includes('data-snapshot="true"');
       const rec: ChartNoteCardRecord = {
         id: raw.id || generateCardId(),
@@ -904,7 +920,7 @@ export function createChartNoteOverlay(deps: ChartNoteOverlayDeps): ChartNoteOve
         contentHtml: cleanHtml,
         toolbarCollapsed: Boolean(raw.toolbarCollapsed),
       };
-      mountCard(rec);
+      records.set(rec.id, rec);
     }
     if (latestLayerCanvas && latestLayerArgs) {
       positionAllCards(latestLayerCanvas, latestLayerArgs);
@@ -922,13 +938,12 @@ export function createChartNoteOverlay(deps: ChartNoteOverlayDeps): ChartNoteOve
       rt.el.remove();
     }
     runtimes.clear();
+    records.clear();
   }
 
   function getCards(): ChartNoteCardRecord[] {
-    return Array.from(runtimes.values()).map((rt) => {
-      syncRecordHtml(rt);
-      return { ...rt.record };
-    });
+    for (const rt of runtimes.values()) syncRecordHtml(rt);
+    return Array.from(records.values(), record => ({ ...record }));
   }
 
   function addCardAtDataPoint(
@@ -954,7 +969,8 @@ export function createChartNoteOverlay(deps: ChartNoteOverlayDeps): ChartNoteOve
     if (!cardsVisible) {
       setVisible(true);
     }
-    mountCard(rec);
+    records.set(rec.id, rec);
+    if (latestLayerCanvas && latestLayerArgs) positionAllCards(latestLayerCanvas, latestLayerArgs);
     if (!opts?.silent) {
       flushCardsChangedNow();
     }
@@ -970,7 +986,7 @@ export function createChartNoteOverlay(deps: ChartNoteOverlayDeps): ChartNoteOve
     const hasSnap = cleanHtml.includes('data-snapshot="true"');
     const targetW = hasSnap ? SNAPSHOT_DEFAULT_W : DEFAULT_W;
     const targetH = hasSnap ? SNAPSHOT_DEFAULT_H : DEFAULT_H;
-    const pt = projectClientPointToChart(clientX, clientY, targetW, targetH);
+    const pt = projectClientPointToChart(clientX, clientY);
     if (!pt) {
       showAppToast('Chart is still loading — try again in a moment', 'warn');
       return null;
@@ -1005,8 +1021,17 @@ export function createChartNoteOverlay(deps: ChartNoteOverlayDeps): ChartNoteOve
     if (!noteId) return;
     const cleanHtml = sanitizeNoteHtml(contentHtml || '');
     let changed = false;
-    for (const rt of runtimes.values()) {
-      if (rt.record.noteId !== noteId) continue;
+    for (const record of records.values()) {
+      if (record.noteId !== noteId) continue;
+      const rt = runtimes.get(record.id);
+      if (!rt) {
+        if (record.title !== title || record.contentHtml !== cleanHtml) {
+          record.title = title;
+          record.contentHtml = cleanHtml;
+          changed = true;
+        }
+        continue;
+      }
       // Avoid resetting DOM/caret if this card is actively being edited
       if (rt.isEditing || rt.el.contains(document.activeElement)) continue;
 

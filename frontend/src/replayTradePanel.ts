@@ -95,8 +95,22 @@ export function createReplayTradingController(deps: ReplayTradingDeps): ReplayTr
   const pendingRateFetches = new Set<string>();
   const fetchedSpecSymbols = new Set<string>();
   const pendingSpecSymbols = new Set<string>();
-  const lastKnownBars = new Map<string, OHLCV>();
-  const lastLiveBarTimeBySymbol = new Map<string, number>();
+  const lastKnownBarsByMarket = new Map<string, OHLCV>();
+  const latestWatchlistBarBySymbol = new Map<string, OHLCV>();
+  const lastLiveBarTimeByMarket = new Map<string, number>();
+  let lastActiveCleanSymbol = normalizeBrokerSymbol(deps.getMarket().symbol);
+  const marketKey = (symbol: string, timeframe: string) =>
+    `${normalizeBrokerSymbol(symbol)}|${timeframe}`;
+  const latestKnownBarForSymbol = (clean: string): OHLCV | null => {
+    const wl = latestWatchlistBarBySymbol.get(clean);
+    if (wl && wl.close > 0) return wl;
+    let best: OHLCV | null = null;
+    for (const [k, b] of lastKnownBarsByMarket.entries()) {
+      if (!k.startsWith(`${clean}|`)) continue;
+      if (!best || b.time >= best.time) best = b;
+    }
+    return best;
+  };
 
   const dom = {
     barEl: byId<HTMLDivElement>(deps.barId ?? (mode === 'live' ? 'live-demo-bar' : 'replay-bar')),
@@ -217,7 +231,7 @@ export function createReplayTradingController(deps: ReplayTradingDeps): ReplayTr
   const lookupRate: QuoteRateLookup = (cleanPair: string) => {
     const wl = deps.lookupWatchlistRate(cleanPair);
     if (typeof wl === 'number' && wl > 0) return wl;
-    const bar = lastKnownBars.get(cleanPair);
+    const bar = latestKnownBarForSymbol(cleanPair);
     if (bar && bar.close > 0) return bar.close;
     const cached = cachedCrossRates.get(cleanPair);
     if (typeof cached === 'number' && cached > 0) return cached;
@@ -290,9 +304,9 @@ export function createReplayTradingController(deps: ReplayTradingDeps): ReplayTr
 
   function resolveCurrentBar(): OHLCV | null {
     const market = deps.getMarket();
-    const clean = normalizeBrokerSymbol(market.symbol);
+    const mk = marketKey(market.symbol, market.timeframe);
     const replayState = deps.chart.replay.state;
-    const cached = lastKnownBars.get(clean) ?? null;
+    const cached = lastKnownBarsByMarket.get(mk) ?? null;
 
     // Never pull from chart.renderer.dataWindowReadout(): that reflects the hovered crosshair candle,
     // which would corrupt live/replay trading price state whenever the user hovers or clicks in the chart.
@@ -303,7 +317,7 @@ export function createReplayTradingController(deps: ReplayTradingDeps): ReplayTr
       const fromSeries =
         deps.getBarAtOrBefore?.(market.symbol, market.timeframe, replayState.cursorTime) ?? null;
       if (fromSeries) {
-        lastKnownBars.set(clean, fromSeries);
+        lastKnownBarsByMarket.set(mk, fromSeries);
         return fromSeries;
       }
       return cached;
@@ -312,7 +326,7 @@ export function createReplayTradingController(deps: ReplayTradingDeps): ReplayTr
     const liveLatest = deps.getLiveBar?.(market.symbol, market.timeframe) ?? null;
     if (liveLatest && liveLatest.close > 0) {
       if (!cached || liveLatest.time >= cached.time) {
-        lastKnownBars.set(clean, liveLatest);
+        lastKnownBarsByMarket.set(mk, liveLatest);
         return liveLatest;
       }
     }
@@ -326,7 +340,7 @@ export function createReplayTradingController(deps: ReplayTradingDeps): ReplayTr
     const clean = normalizeBrokerSymbol(targetSym);
     const activeClean = normalizeBrokerSymbol(market.symbol);
     const liveTick = mode === 'live' ? (deps.getLiveTick?.(targetSym) ?? null) : null;
-    const bar = clean === activeClean ? resolveCurrentBar() : (lastKnownBars.get(clean) ?? null);
+    const bar = clean === activeClean ? resolveCurrentBar() : latestKnownBarForSymbol(clean);
     const bidVal = liveTick && liveTick.bid > 0 ? liveTick.bid : (bar && bar.close > 0 ? bar.close : null);
     if (!bidVal || !(bidVal > 0)) return null;
     const digits = digitsHint ?? (clean === activeClean ? market.digits : null);
@@ -776,8 +790,9 @@ export function createReplayTradingController(deps: ReplayTradingDeps): ReplayTr
       dom.sltpApplyBtn.textContent = 'Save Preset';
     }
 
-    const q = resolveCurrentQuotes();
-    const step = q ? q.spec.point.toString() : 'any';
+    const q = targetPos ? resolveCurrentQuotes(targetPos.symbol, targetPos.digits) : resolveCurrentQuotes();
+    const targetSpec = q?.spec ?? (targetPos ? resolveInstrumentSpec(targetPos.symbol, targetPos.digits) : null);
+    const step = targetSpec ? targetSpec.point.toString() : 'any';
     dom.slInput.step = step;
     dom.tpInput.step = step;
     const orderReady = mode === 'live' ? (isVisibleFn() && (deps.isTradingReady?.() ?? true)) : deps.chart.replay.state.active;
@@ -966,6 +981,17 @@ export function createReplayTradingController(deps: ReplayTradingDeps): ReplayTr
 
   function syncUI() {
     const market = deps.getMarket();
+    const cleanActive = normalizeBrokerSymbol(market.symbol);
+    if (cleanActive && cleanActive !== lastActiveCleanSymbol) {
+      lastActiveCleanSymbol = cleanActive;
+      presetSl = null;
+      presetTp = null;
+      if (openPopover === 'sltp' && sltpTargetValue === 'preset') {
+        dom.slInput.value = '';
+        dom.tpInput.value = '';
+        dom.sltpError.classList.add('hidden');
+      }
+    }
     const snap = simulator.getSnapshot();
     const visible = isVisibleFn();
     if (visible || snap.openPositions.length > 0) {
@@ -1308,14 +1334,14 @@ export function createReplayTradingController(deps: ReplayTradingDeps): ReplayTr
     simulator, quote:resolveCurrentQuotes, lookupRate,
     onBarUpdate: (bar: OHLCV) => {
       const market = deps.getMarket();
-      const clean = normalizeBrokerSymbol(market.symbol);
+      const mk = marketKey(market.symbol, market.timeframe);
       if (mode === 'live') {
-        const prevSeen = lastLiveBarTimeBySymbol.get(clean);
+        const prevSeen = lastLiveBarTimeByMarket.get(mk);
         if (prevSeen !== undefined && bar.time < prevSeen) {
           return;
         }
-        lastLiveBarTimeBySymbol.set(clean, bar.time);
-        lastKnownBars.set(clean, bar);
+        lastLiveBarTimeByMarket.set(mk, bar.time);
+        lastKnownBarsByMarket.set(mk, bar);
         if (!isVisibleFn()) return;
         const liveTick = deps.getLiveTick?.(market.symbol) ?? null;
         // The tick callback processes the current bid/ask pair. Never execute an
@@ -1337,7 +1363,7 @@ export function createReplayTradingController(deps: ReplayTradingDeps): ReplayTr
         }
         return;
       }
-      lastKnownBars.set(clean, bar);
+      lastKnownBarsByMarket.set(mk, bar);
       if (isVisibleFn() && !deps.chart.replay.state.active) {
         syncUI();
       }
@@ -1345,10 +1371,11 @@ export function createReplayTradingController(deps: ReplayTradingDeps): ReplayTr
     onLiveTick: (tick: { symbol: string; bid: number; ask: number; time: number }) => {
       if (mode !== 'live' || !isVisibleFn()) return;
       const market = deps.getMarket();
+      const mk = marketKey(market.symbol, market.timeframe);
       const activeClean = normalizeBrokerSymbol(market.symbol);
       const tickClean = normalizeBrokerSymbol(tick.symbol);
       if (tickClean !== activeClean || !(tick.bid > 0)) return;
-      const latestBar = deps.getLiveBar?.(market.symbol, market.timeframe) ?? lastKnownBars.get(activeClean);
+      const latestBar = deps.getLiveBar?.(market.symbol, market.timeframe) ?? lastKnownBarsByMarket.get(mk);
       const barTime = Math.max(tick.time || Date.now(), latestBar?.time ?? 0);
       // Intrabar tick: use tick.bid for OHLC and skip gap-open check so the current candle's
       // earlier open price never triggers a false SL/TP gap fill after entry.
@@ -1360,7 +1387,7 @@ export function createReplayTradingController(deps: ReplayTradingDeps): ReplayTr
         close: tick.bid,
       };
       if (latestBar) {
-        lastKnownBars.set(activeClean, {
+        lastKnownBarsByMarket.set(mk, {
           ...latestBar,
           high: Math.max(latestBar.high, tick.bid),
           low: Math.min(latestBar.low, tick.bid),
@@ -1405,7 +1432,7 @@ export function createReplayTradingController(deps: ReplayTradingDeps): ReplayTr
             time: nowMs,
             open: mark, high: mark, low: mark, close: mark,
           };
-          lastKnownBars.set(clean, bar);
+          latestWatchlistBarBySymbol.set(clean, bar);
           simulator.processMarketBar(bar, {
             symbol: item.symbol,
             digits: item.digits,
@@ -1428,11 +1455,10 @@ export function createReplayTradingController(deps: ReplayTradingDeps): ReplayTr
     onReplayStart: (cursorTime: number | null) => {
       if (mode !== 'replay') return;
       const market = deps.getMarket();
-      const clean = normalizeBrokerSymbol(market.symbol);
       if (cursorTime !== null) {
         const atCursor = deps.getBarAtOrBefore?.(market.symbol, market.timeframe, cursorTime) ?? null;
         if (atCursor) {
-          lastKnownBars.set(clean, atCursor);
+          lastKnownBarsByMarket.set(marketKey(market.symbol, market.timeframe), atCursor);
         }
       }
       const bar = resolveCurrentBar();
@@ -1485,7 +1511,8 @@ export function createReplayTradingController(deps: ReplayTradingDeps): ReplayTr
     },
     onReplayEnd: () => {
       if (mode !== 'replay') return;
-      lastKnownBars.delete(normalizeBrokerSymbol(deps.getMarket().symbol));
+      const market = deps.getMarket();
+      lastKnownBarsByMarket.delete(marketKey(market.symbol, market.timeframe));
       closePopovers();
       syncUI();
     },

@@ -1,189 +1,252 @@
-# RawCharting
+# RawCharting v1.4.0 — Free Minimalist TradingView Alternative with AI Copilot, Bar Replay, Trade Journal & MT5 Bridge
 
-> **Lightweight, minimalist TradingView alternative—100% free. Includes AI chart analysis, bar/candle replay, backtesting, and all pro charting tools.**
+> **100% free, open-source, lightweight TradingView alternative for Windows — built for MetaTrader 5 (MT5) traders.** Includes live MT5 streaming & direct order execution, free candle & bar replay, backtesting & Live Demo simulator, AI chart analysis copilot, Pine Script v5/v6 indicators, multi-chart synced layouts, SQLite FTS5 Trade Journal & analytics, price alerts, rich chart notes, and live market news — with zero subscriptions or paywalls.
 
-**RawCharting** is a free, minimalist, lightweight TradingView alternative featuring built-in AI, candle & bar replay, and all pro charting tools unlocked. Built as a fast local Windows desktop web app powered by `@luxalgo/vela`, RawCharting connects directly to your running **MetaTrader 5 (MT5)** terminal for real-time market data, multi-timeframe technical analysis, strategy backtesting, market news, and AI chart analysis—with zero subscription paywalls.
+**RawCharting** runs locally on your Windows PC as a fast desktop web app powered by `@luxalgo/vela` and MetaQuotes' official local Python `MetaTrader5` IPC bridge. All charting tools, timeframes (including Seconds charts), Pine Script indicators, replay sessions, trading journal analytics, and AI workflows stay completely under your control with no monthly fees, no broker password storage, and no MetaTrader Expert Advisors required.
+
+---
+
+## Table of Contents
+
+- [Why Choose RawCharting?](#why-choose-rawcharting)
+- [What's New in v1.4.0](#whats-new-in-v140)
+- [Complete Feature List](#complete-feature-list)
+  - [Pro Charting, Timeframes & Pine Script (v5 / v6)](#1-pro-charting-timeframes--pine-script-v5--v6)
+  - [Multi-Chart Layouts & Workspace Customization](#2-multi-chart-layouts--workspace-customization)
+  - [Free Candle & Bar Replay + Backtesting & Live Demo Simulator](#3-free-candle--bar-replay--backtesting--live-demo-simulator)
+  - [Direct MetaTrader 5 (MT5) Multi-Terminal Trading & Managed Exits](#4-direct-metatrader-5-mt5-multi-terminal-trading--managed-exits)
+  - [14-Column Real-Time Watchlist & Price Alerts](#5-14-column-real-time-watchlist--price-alerts)
+  - [Market News & 7-Day Economic Calendar](#6-market-news--7-day-economic-calendar)
+  - [Built-in AI Chart Copilot & Reusable Skills (`SKILL.md`)](#7-built-in-ai-chart-copilot--reusable-skills-skillmd)
+  - [Rich Chart Notes & Floating Canvas Note Cards](#8-rich-chart-notes--floating-canvas-note-cards)
+  - [Trade Journal, Analytics, What-If Simulator & MT5 Trade Replay](#9-trade-journal-analytics-what-if-simulator--mt5-trade-replay)
+- [Installation Guide (Windows 10 / 11 64-bit)](#installation-guide-windows-10--11-64-bit)
+  - [Option A: Download Prebuilt Release ZIP (Zero Manual Prerequisites)](#option-a-download-prebuilt-release-zip-zero-manual-prerequisites)
+  - [Option B: Run from Source (For Developers)](#option-b-run-from-source-for-developers)
+- [Connecting MetaTrader 5 (No Passwords or EAs Needed)](#connecting-metatrader-5-no-passwords-or-eas-needed)
+- [Connecting an AI Provider & Importing `SKILL.md` Playbooks](#connecting-an-ai-provider--importing-skillmd-playbooks)
+- [Configuration, Profile Isolation & `rawcharting.db`](#configuration-profile-isolation--rawchartingdb)
+- [Automatic Updates & Publishing Releases](#automatic-updates--publishing-releases)
+- [Troubleshooting](#troubleshooting)
+- [Frequently Asked Questions (FAQ)](#frequently-asked-questions-faq)
 
 ---
 
 ## Why Choose RawCharting?
 
-Most trading platforms lock candle replay, multiple indicators, multi-timeframe layouts, or custom scripts behind expensive monthly plans. **RawCharting** gives traders a clean, distraction-free charting workspace where everything runs locally on your PC:
+Most modern charting platforms gate essential workflows behind costly recurring tiers: limited indicators per chart, locked seconds or custom timeframes, restricted bar replay speed, capped saved layouts, or separate paid trading journals. **RawCharting** removes every paywall by running the charting engine, Python MT5 bridge, Pine Script runtime, and SQLite analytics database right on your own machine:
 
-- **100% Free & Open Source** — All pro charting tools unlocked with no subscription tiers or feature limits.
-- **Minimalist & Lightweight** — Fast desktop charting UI with Light and Dark themes, custom timezones, and responsive layout controls.
-- **Free Candle & Bar Replay + Backtesting** — Replay historical price action on any symbol and timeframe (`1m` to `1W`) from `0.5x` to `100x` speed with sub-timeframe intrabar ticks and simulated trade execution.
-- **Built-in AI Chart Analysis** — Ask the integrated AI copilot to inspect chart snapshots, mark support/resistance zones, draw trendlines or Fibonacci retracements, write Pine Script indicators, and review market news.
-- **Direct MetaTrader 5 (MT5) Live Feed** — Stream live broker quotes and deep candle history directly from any MT5 broker terminal without storing passwords or installing Expert Advisors.
+- **Zero Subscriptions or Paywalls** — Unlimited indicators, unlimited chart layouts, unlimited alerts, free bar/candle replay, and full journaling included out of the box.
+- **Direct Broker Quotes & Execution** — Connects directly to any running MT5 terminal (Pepperstone, IC Markets, FTMO, XM, HFM, MetaQuotes Demo, and more) with real broker spreads, digits, contract sizes, tick values, swaps, and server clocks.
+- **Local-First Privacy** — User data lives cleanly in `%LOCALAPPDATA%\RawCharting\profile\database\rawcharting.db` (SQLite WAL + FTS5 trigram search) with daily rolling backups and multi-profile browser storage isolation.
 
 ---
 
-## Key Features of RawCharting
+## What's New in v1.4.0
 
-### Pro Charting & Technical Analysis
+- **Unified `rawcharting.db` Storage & Multi-Profile Namespace Isolation** — Standardized the local SQLite database to `rawcharting.db` (`database/rawcharting.db`) and added automatic per-profile namespace scoping (`RAWCHARTING_DATA_DIR` / `window.rawChartingNamespace`) across browser storage keys so multiple RawCharting profiles never collide in localStorage, journal views, alerts, or simulator sessions.
+- **MT5 Account-Switch & Server Clock Hardening** — Switching accounts within the same MT5 terminal now clears all symbol, rate, secondary-timeframe, SL/TP log, and poll caches cleanly; position timestamps and pending-order expirations automatically synchronize with broker `server_offset_ms`; cleared (`NULL`) broker stops now overwrite stale cached levels accurately.
+- **Trading Validation & Managed Exit Precision** — Enforces broker `trade_stops_level` distance limits and Decimal-quantized trailing stops rounded cleanly to instrument tick sizes without floating-point drift.
+- **Backtesting & Replay Simulator Accuracy** — Fixed DST rollover offset alignment across NY 17:00 boundaries, calc-mode classification for custom forex/stock broker specs, rewind boundaries before trade entry bars, spread/gap pending fills triggering SL cleanly, trailing baseline resets after position modification, and symbol-scoped chart bar/preset caching.
+- **Trade Journal, Live Hub & Updater Reliability** — Hardened journal validation and HTTP conflict/missing-resource status reporting, cache atomic write ordering, WebSocket `LiveHub` wake retention, AI session skill persistence when skills are explicitly disabled, and safe updater extraction/redirect/shutdown lifecycle.
+
+---
+
+## Complete Feature List
+
+### 1. Pro Charting, Timeframes & Pine Script (v5 / v6)
+
 - **10 Chart Styles**: Candles, Hollow Candles, Bars, Line, Line with Markers, Step Line, Area, Baseline, Columns, and Heikin Ashi.
-- **8 Timeframes**: `1m`, `5m`, `15m`, `30m`, `1h`, `4h`, `1D`, and `1W` with progressive candle loading and deep history pagination.
-- **Built-in Technical Indicators & Pine Script (v5 / v6)**: Full catalog of Moving Averages, Bollinger/Keltner/Donchian Channels, Supertrend, RSI, Stochastic, MACD, Ichimoku Cloud, Volume Profile (VPVR), VWAP, ATR, Pivot Points, and symbol correlation—plus a built-in **Pine Script v5 / v6** editor running on parallel worker threads.
-- **Complete Drawing Toolkit**: Horizontal Lines, Vertical Lines, Horizontal Rays, Trendlines, Rays, Extended Lines, Supply/Demand Boxes, Fibonacci Retracements, Parallel Channels, Text, Callouts, Arrows, and Date & Price Ranges—with persistent per-symbol storage and undo/redo (`Ctrl+Z` / `Ctrl+Y`).
-- **Custom Timezones & Broker Exchange Clock**: Switch seamlessly between broker server time, UTC, local timezones, or custom UTC offsets.
+- **21 Native MT5 Timeframes**: `1m`, `2m`, `3m`, `4m`, `5m`, `6m`, `10m`, `12m`, `15m`, `20m`, `30m`, `1h`, `2h`, `3h`, `4h`, `6h`, `8h`, `12h`, `1D`, `1W`, and `1M`.
+- **Seconds & Custom Timeframes**: Resample live/historical MT5 tick data into sub-minute Seconds charts (`1s`, `5s`, `10s`, `15s`, `30s`, etc.) or arbitrary custom intervals (`s`, `m`, `h`, `D`, `W`, `M`) with deep progressive history pagination.
+- **Technical Indicators & Parallel Pine Script v5 / v6 Engine**:
+  - Built-in catalog of Moving Averages, Bollinger / Keltner / Donchian Channels, Supertrend, RSI, Stochastic, MACD, Ichimoku Cloud, Volume Profile (VPVR), VWAP, ATR, Pivot Points, and symbol correlation.
+  - Built-in **Pine Script v5 / v6** editor backed by `@luxalgo/vela-pinets` and `pinets` executing on parallel worker threads for smooth chart interaction.
+- **Complete Drawing Toolkit**: Horizontal Lines, Vertical Lines, Horizontal Rays, Trendlines, Rays, Extended Lines, Cross Lines, Info Lines, Trend Angles, Supply/Demand Boxes, Fibonacci Retracements, Parallel Channels, Text, Callouts, Notes, Price Notes, Comments, Price Labels, Arrows, and Date & Price Ranges — with Quick Drawings toolbar, per-symbol persistence, and undo/redo (`Ctrl+Z` / `Ctrl+Y`).
+- **Custom Timezones & Clock Sync**: Display charts in UTC, local timezone, custom UTC offsets, or broker server time.
 
-### Candle & Bar Replay + Backtesting Simulator
-- **Historical Bar Replay**: Click any candle to jump back in time, rewind/step forward bar-by-bar, or play at `0.5x`–`100x` speed with deterministic intrabar tick synthesis.
-- **Interactive Backtesting & Paper Trading**: Place BUY/SELL simulated orders directly on the chart in **Replay** or **Live Demo** mode using real broker symbol specifications (contract size, tick value, spread, swaps, leverage, and P&L in USD and pips).
-- **Drag-and-Drop SL / TP on Chart**: Grab entry, Stop Loss, or Take Profit lines directly on the chart canvas to adjust risk levels with live pip and dollar impact readouts.
+### 2. Multi-Chart Layouts & Workspace Customization
 
-### Built-in AI Chart Copilot
-- **Provider selection** lets you connect Google, OpenAI, Anthropic or a local or hosted OpenAI-compatible Chat Completions service. Model features and provider charges vary.
-- **Autonomous Chart Control**: Switch markets, capture chart snapshots, place and update chart drawings at exact candle timestamps and prices, create Pine Script indicators, control Candle Replay, and organize your watchlist.
-- **Reusable AI Skills**: Save custom trading playbooks (`SKILL.md` prompts) and invoke them anytime (e.g., `@YourSkillName on XAUUSD 4h`).
+- **Multi-Chart Grid**: Switch between single, two, three, and four-chart synchronized layouts from the grid menu beside Chart Settings.
+- **Independent Pane Linking**: Link or unlink **Symbol**, **Timeframe**, **Crosshair**, and **Visible Date Range** across panes. Matching symbols can automatically mirror drawings from the primary chart while keeping all panes streaming live.
+- **Drag-and-Drop Workspace Editor**: Click **Customize workspace** (top-right sliders or right-click any toolbar) or hold **Alt** to drag controls between top, bottom, left, and right bars, swap bar positions, hide/add tools, resize side rails, resize the expandable right panel, and reset to default layout without losing themes, drawings, custom timeframes, notes, or indicators.
+- **Light & Dark Themes**: Crisp, high-contrast Light and Dark color modes.
 
-### Customize the workspace
+### 3. Free Candle & Bar Replay + Backtesting & Live Demo Simulator
 
-The default layout uses a single 44 px top toolbar, a 32 px bottom bar and two 44 px sidebars. Drawing tools sit on the left. Watchlist, News, AI, Notes and Journal sit on the right.
+- **Interactive Bar & Candle Replay**: Pick any historical candle directly on the chart to rewind price action, step forward/backward bar-by-bar, or auto-play from `0.5x` to `100x` speed with deterministic intrabar ticks.
+- **Paper Trading & Strategy Backtesting**:
+  - Place Market, Limit, Stop, and Stop-Limit simulated BUY/SELL orders inside **Replay** mode or **Live Demo** real-time paper-trading mode.
+  - Simulates actual MT5 broker specifications: contract size, pip size, tick value, dynamic currency conversion to USD, spreads, swap rates (including triple-swap rollover days and DST schedules), margin requirements, and stop-out protection.
+  - **Drag-and-Drop Entry, SL & TP on Canvas**: Grab horizontal Entry, Stop Loss, and Take Profit lines directly on the chart with live distance in **pips** and **USD**.
+  - Built-in simulated **Trailing Stops** and multi-target **Partial Scale-Outs**.
 
-- Click the sliders at the top right or right-click a toolbar to open **Customize workspace**.
-- Choose an edge to change its size, swap it with another edge, or edit its tools. Drag rows to reorder them. Choose **Add tool** to bring back a hidden item or move one from another edge.
-- Hold **Alt** and drag a toolbar control directly to another position. The focus and customization buttons stay accessible at the top right.
-- Watchlist, News and AI share one expandable panel. Choose its edge and size separately. Drag its inner border to resize, or double-click to return to its regular size.
-- **Reset to default view** restores the panels, tool order, pinned timeframes, spacing and accent. **Undo reset** restores the previous workspace while the editor is open. Your chart theme, drawings, custom timeframes, notes and indicators stay intact.
+### 4. Direct MetaTrader 5 (MT5) Multi-Terminal Trading & Managed Exits
 
-### Watchlist, Multi-Terminal MT5 & Market News
+- **Multi-Terminal Switcher**: Detects every running MT5 terminal automatically (`Pepperstone`, `IC Markets`, `FTMO`, `XM`, `HFM`, `MetaQuotes Demo`, etc.), displays active broker/login/account balance in the header, and lets you switch terminals or set a default terminal without storing broker passwords.
+- **Pre-Trade Order Confirmation & Direct Execution**: Send real MT5 orders (Market, Limit, Stop, Stop-Limit) with optional local-time pending expiry (`GTC` when blank) after reviewing broker, login, symbol, volume, price, SL, and TP.
+- **Live MT5 Trading Bar & Canvas Controls**: Drag active SL, TP, and pending order lines directly on the chart; click **SL/TP** for breakeven protection or **Partial** for instant `25%`, `50%`, `75%`, or custom lot closes rounded safely to broker volume steps.
+- **Managed Exits**: Attach an in-memory trailing distance plus up to three scale-out target levels (`Lots @ Price`) validated against broker stop-level and tick-size rules (note: active plans run in the local MT5 bridge while open on the exact chart symbol/login; always maintain broker SL protection in MT5).
+- **Deal History Browser**: View executed account deals (`Today`, `Yesterday`, `Last 3 days`, `Last 7 days`, or custom date ranges) in broker server time, paginated cleanly at 40 deals per screen.
 
-**Trading accounts** — The main **Demo Trading** button opens the local simulator. The arrow offers the simulator and the current chart terminal’s login. To use another account, switch the chart terminal first. Changing the chart account clears the trading selection. Click the account number to open the bar. Drag its grip to move it, or double-click the grip to reset its position.
+### 5. 14-Column Real-Time Watchlist & Price Alerts
 
-**Real accounts send real orders.** Verify the broker, login, chart symbol and volume on the confirmation screen. Market, limit, stop and stop-limit entries support buy and sell directions. Pending entries accept an expiry in local time. Blank expiry means good till cancelled. MT5 and the broker must allow the requested operation. Open the exact symbol before managing a trade. If submission is interrupted, check the terminal before trying again.
+- **Watchlist Panel**: Drag-and-drop reordering, collapsible custom sections, multi-color symbol flags and custom labels, plus **14 live MT5 columns** (`Last`, `Bid`, `Ask`, `Spread`, `High`, `Low`, `Open`, `Prev Close`, `Change`, `Change %`, `Volume`, `Time`, `Swap Long`, `Swap Short`).
+- **Live Price Alerts**: Set symbol alerts (`Crossing`, `Crossing Up`, `Crossing Down`, `Greater Than`, `Less Than`) with `Once` or `Repeat` frequency. Triggers work both on-chart and across non-active symbols evaluated against live broker quotes, with interactive chart markers and toast/sound alerts.
 
-**Trade management** — Open the MT5 bar or select **Manage** on the simulator. Drag the chart labels for SL, TP and pending entry, or use **Pending → Edit**. The live bar shows floating profit and refreshes positions and orders automatically. In **Positions**, use **SL/TP** for entry-price breakeven and **Partial** for 25%, 50%, 75% or custom lots. Presets round down to the volume step. An unavailable size is disabled.
+### 6. Market News & 7-Day Economic Calendar
 
-**Managed exits** — In **Positions → Exits**, set a trailing distance in absolute price units and up to three target prices with lots to close at each. The trail starts after price moves favorably by the chosen distance. Put targets before any final broker TP. **Clear all** and confirm to stop the plan. Manual closes stop that position’s plan.
+- **Multi-Source Market News & Technical Analysis**: Streams articles and chart analysis from **Economies.com**, **FXStreet**, **ActionForex**, **FXEmpire**, and **MarketPulse**, plus any custom RSS/Atom feed or news URL you add — complete with full reader view and one-click **Ask AI About This**.
+- **Economic Calendar**: 7-day release calendar powered by the [ShowMyTrades public calendar](https://showmytrades.com/docs/api/economic-calendar), cached for 15 minutes and displayed in local time with currency and impact filters.
 
-After confirmation the local MT5 bridge can send automatic changes and market closes without another prompt, even with the panel hidden. It samples quotes roughly once per second and can miss fast moves. Fills can differ from targets. Plans are held in memory and stop on bridge shutdown, terminal/account changes, failed execution or unexpected position changes. Check remaining protection in MT5. Simulator exits require Demo Trading enabled, a running chart and incoming quotes.
+### 7. Built-in AI Chart Copilot & Reusable Skills (`SKILL.md`)
 
-**Chart layouts** — The grid button beside Chart Settings opens single, two, three and four-chart layouts. Link the symbol, timeframe, crosshair and visible date range independently. Unlink symbol or timeframe to change it in each secondary header. Matching symbols can mirror drawings from the primary chart. Trading, drawing edits, indicators and replay are controlled on the primary chart. The other panes stay live.
+- **Multi-Provider Architecture**: Connect **Google Gemini**, **OpenAI**, **Anthropic**, or any local/hosted **OpenAI-compatible** Chat Completions server (Ollama, LM Studio, vLLM, etc.). Per-provider API keys, models, tool toggles, and endpoints are remembered independently.
+- **Autonomous Chart Control**: Grant **Allow chart tools** so the AI can switch symbols/timeframes, capture visual chart snapshots, add/update drawings at exact timestamps and prices, write and apply Pine Script v5/v6 indicators, drive bar replay, and manage watchlist sections.
+- **Custom AI Skills (`SKILL.md`)**: Import or author Markdown playbooks with optional YAML front matter, toggle active skills in the panel, or mention `@skill-name` inline in any prompt.
 
-**Economic calendar** — Open the calendar above News. Filter by currency and impact, or include recent events. Times use the computer’s local zone. The bridge requests seven days of releases from the [ShowMyTrades public calendar](https://showmytrades.com/docs/api/economic-calendar) and caches them for 15 minutes. Stale or unavailable feeds are labeled.
+### 8. Rich Chart Notes & Floating Canvas Note Cards
 
-**History** displays executed deals in the selected account’s server time. Today, Yesterday, Last 3 days, Last 7 days and custom dates are available. Custom ranges load a week at a time and each screen contains up to 40 deals.
+- **Rich Workspace Notes Panel**: Create, organize, format, and attach live chart snapshots to structured per-symbol or general trading notes indexed instantly via SQLite FTS5 trigram search.
+- **Floating Chart Note Cards**: Pin interactive rich-text note cards directly onto candle coordinates `(timestamp, price)` on the canvas with drag repositioning and automatic persistence.
 
-- **Advanced Watchlist**: Drag-and-drop symbol reordering, custom sections, color flags, custom labels, and **14 real-time MT5 columns** (Last, Bid, Ask, Spread, High, Low, Open, Prev Close, Change, Change %, Volume, Time, Swap Long, Swap Short).
-- **Multi-Terminal MT5 Switcher**: Automatically detects running MT5 terminals (Pepperstone, IC Markets, FTMO, XM, HFM, MetaQuotes Demo, etc.) and lets you switch terminals from the top bar.
-- **Integrated Market News & Analysis**: Live news and technical analysis charts from Economies.com, FXStreet, and any custom RSS/Atom feeds or websites you add, with one-click **Ask AI About This**.
+### 9. Trade Journal, Analytics, What-If Simulator & MT5 Trade Replay
+
+Open the dedicated full-page **Trade Journal** (`journal.html`) directly from the right rail:
+
+- **Journal Books & Terminal Locking**: Maintain separate journals synced permanently to a specific MT5 terminal and login (preventing accidental cross-account contamination), plus manual, demo, replay practice entries, and **English 14-column MT4 HTML statement imports**.
+- **SQLite WAL + FTS5 Analytics & TWR**:
+  - Instant dashboard totals persisted in `rawcharting.db` for Equity, Win Rate, Profit Factor, Expectancy, Streaks, Best/Worst trades, **Time-Weighted Return (TWR)** handling deposits/withdrawals cleanly, and Cash Flow tracking.
+  - **Floating Equity Curve**: Records MT5 floating equity readings minute-by-minute (up to 10,000 readings per account) alongside unrealized estimates between syncs.
+  - **Pip Normalization & Overrides**: Consistent pip units across forex, metals, indices, and crypto independent of broker decimals or lot sizes, with editable per-trade pip overrides and bulk recalculation.
+- **Review, Playbooks, Goals & What-If Simulator**:
+  - **Filters & Saved Views**: Filter by date range, symbol, direction, tags, or custom playbook fields and save named filter presets.
+  - **Period Compare**: Compare two custom date windows side-by-side under the same non-date filters.
+  - **Playbooks, Reviews & Goals**: Define strategy rules, Planned R vs. Realized R, mistake categorization, daily/weekly timezone reviews, profit targets, and daily loss breach monitoring.
+  - **What-If Simulator**: Test "what if I stopped after X trades, capped daily losses, avoided specific weekdays/sessions, or filtered mistakes?" without modifying any saved trade.
+- **Native MT5 Trade Replay & MAE/MFE Excursions**: Replay closed journal trades over native MT5 candles (`1m` to `1D`) with execution markers, accurate 1-minute MFE/MAE excursion stats, and exit efficiency scores.
+- **Backups & Journal AI**: Export/restore self-contained per-journal JSON backups (entries, settings, equity readings, reviews, goals, playbooks, filters, cashflows) and chat with a **Journal AI** scoped strictly to the active journal book (isolated from chart tools and credentials).
 
 ---
 
-### Trade Journal tools
-
-Use **AI** on the full journal page to open a draggable, resizable chat. The chart and journal share provider, key, model and skill settings. Sending a question shares the current journal’s saved text, trades across all dates, custom fields, cashflows, balances, recorded equity and reviews with that provider. Keep private information out of notes you share. **Snapshot** previews the selected entry’s first saved image or opens a file chooser. **News & Analysis** requests recent headlines for the selected symbol. Chart actions stay on the chart. Switching journals or pressing **+** clears the chat. Each request includes up to six preceding exchanges. A large journal can exceed the provider’s context limit.
-
-Use **Analytics & Calendar → Floating equity** for recorded MT5 equity and estimates between readings. Clear dashboard filters first. Hover over a point to see its time, value and source. The browser saves up to 10,000 readings per journal, keeping the last successful sync per minute. Journal backups include these readings.
-
-Open **What if** on the dashboard to compare actual results with rules for entry count, realized losses, sessions, weekdays or excluded labels. The simulation uses the active journal range and filters. It never edits trades or places orders.
-
-Open **Analytics & Calendar → Dashboard → Customize**. The **Review & goals** cards start hidden. Open **Journal tools** in the same dialog for the following options.
-
-- **Filters** combines dates, symbol, direction, tags and custom fields. Save a named view to reuse its filters. Applying a filter temporarily hides account cash flows, Balance and TWR because a subset of trades cannot reconstruct account returns. Use **Clear filters** on the dashboard to return to the full journal range.
-- **Compare** shows two inclusive periods within the selected journal range. Both use the same non-date filters.
-- **Playbooks** saves strategy rules. Add the prebuilt fields you want and fill them in on individual trades. Record initial risk as a positive amount in account currency. Realized R is net P&L divided by that amount. When planned R is available, the comparison uses trades with both values. Mistake totals show the results of trades you flagged, without estimating what a different decision would have earned.
-- **Reviews** saves daily and Monday-to-Sunday notes in your journal timezone. Use the full journal page to append a template to the selected entry. Save the entry after editing.
-- **Goals** tracks closed results and journal completion. A daily breach counts once when cumulative realized P&L reaches the loss limit, even if the day later recovers. Limits do not block orders.
-- **Replay** reads native 1M, 5M, 15M, 30M, 1H, 4H or 1D candles for the exact symbol on the locked MT5 login. Change timeframe during replay to pause at the corresponding candle. Entry and exit candles can include movement outside the trade. Excursions always use fills and complete one-minute candles within the trade. The exit percentage measures signed price movement divided by maximum favorable movement. Partial fills, spread and missing bars can affect the estimate.
-- **Data** compares saved closed trades with the last successful MT5 sync. Back up each journal separately. Save edits and finish syncing first. Review notes, goals, playbook rules, saved filters, cash flows and layouts are browser-specific and are included in the journal backup. Restoring a file creates a separate journal and preserves the terminal lock. Keep backup files private.
-
-In a linked journal, manual, demo and replay entries remain editable but do not affect MT5 performance or appear as MT5 start entries. For MT4, choose an English 14-column HTML statement in **Data**, enter the account currency and broker UTC offset in minutes, and create a separate journal. This imports closed buy and sell transactions with fees. Use separate files for periods with different offsets. MT4 live sync is unavailable.
-
-## How to Download & Install RawCharting (Windows 64-bit)
+## Installation Guide (Windows 10 / 11 64-bit)
 
 ### Requirements
-- **Windows 10 / 11 (64-bit)** with internet access during first-time setup.
-- **MetaTrader 5** installed and logged into any broker or demo account (Pepperstone, IC Markets, FTMO, XM, MetaQuotes Demo, etc.).
-- *(Automatic)* `setup.bat` detects 64-bit Python 3.10+ or automatically downloads and installs official Python 3.13.3 plus all required Python packages.
-- *(Only needed if cloning raw source code instead of downloading a Release ZIP)* **Node.js LTS** ([nodejs.org](https://nodejs.org/)).
 
-### Step-by-Step Setup & Launch (Zero Manual Prerequisites)
-1. Download the latest **`RawCharting-v*-win64.zip`** from [GitHub Releases](https://github.com/iSteal-it/RawCharting/releases/latest) and extract the folder anywhere on your PC.
-2. Double-click **`setup.bat`** once — if 64-bit Python isn't installed yet, RawCharting automatically downloads and installs it along with all required backend dependencies (Node.js is not required for Release ZIPs).
-3. Open **MetaTrader 5** and log into your trading account as usual.
-4. Double-click **`Launch_Chart.bat`** to start **RawCharting** and open the charting workspace in your browser.
-5. Double-click **`stopchart.bat`** (or press `ENTER` in the launcher window) anytime to stop **RawCharting** cleanly.
-
-### Running from Source (For Developers)
-If you cloned this repository directly instead of downloading a Release ZIP:
-1. Install **Node.js LTS** ([nodejs.org](https://nodejs.org/)).
-2. Double-click **`setup.bat`** — it will create `backend/.venv`, install Python packages, run `npm install` + `npm run build` inside `frontend/`, and initialize your Windows profile.
-3. Double-click **`Launch_Chart.bat`** to start both the FastAPI backend and Vite dev server.
+- **Windows 10 or Windows 11 (64-bit)** with internet access during initial setup.
+- **MetaTrader 5** installed and logged into any broker or demo account.
+- **64-bit Python 3.10+** — *automatically downloaded and installed (`Python 3.13.3`) by `setup.bat` if missing.*
+- **Node.js LTS** — *not needed for Release ZIPs; only required when running from raw Git source.*
 
 ---
 
-## Connecting MetaTrader 5 (No Broker Passwords Needed)
+### Option A: Download Prebuilt Release ZIP (Zero Manual Prerequisites)
+
+1. Download **`RawCharting-v*-win64.zip`** from [GitHub Releases](https://github.com/iSteal-it/RawCharting/releases/latest) and extract the folder anywhere on your PC.
+2. Double-click **`setup.bat`** once:
+   - Automatically verifies 64-bit Windows and detects or installs 64-bit Python 3.13.3.
+   - Creates `backend\.venv` and installs Python dependencies (`fastapi`, `uvicorn[standard]`, `MetaTrader5`, `psutil`, `numpy`, `google-genai`, `requests`).
+   - Uses the prebuilt `frontend\dist` bundle (Node.js is not required).
+   - Runs `backend\setup_storage.py` to initialize and verify your profile SQLite database (`rawcharting.db`) and dependency hashes.
+3. Open **MetaTrader 5** and log into your broker or demo account.
+4. Double-click **`Launch_Chart.bat`** to start the RawCharting backend/frontend and open the app in your default browser.
+5. Double-click **`stopchart.bat`** (or press `ENTER` in the launcher terminal) whenever you want to stop RawCharting cleanly.
+
+---
+
+### Option B: Run from Source (For Developers)
+
+1. Install **Node.js LTS** ([nodejs.org](https://nodejs.org/)).
+2. Clone or download the repository.
+3. Double-click **`setup.bat`** (or run `setup.bat --no-pause` from terminal):
+   - Sets up `backend\.venv` and installs `backend\requirements.txt`.
+   - Detects missing `frontend\dist`, runs `npm.cmd install` and `npm.cmd run build` inside `frontend/`.
+   - Runs `backend\setup_storage.py` to initialize and verify `rawcharting.db`.
+4. Double-click **`Launch_Chart.bat`** to run both the FastAPI backend (`127.0.0.1:8765`) and local frontend server (`127.0.0.1:5173`).
+
+---
+
+## Connecting MetaTrader 5 (No Passwords or EAs Needed)
 
 RawCharting uses MetaQuotes' official local Python `MetaTrader5` IPC bridge:
-- **No broker passwords** are stored in RawCharting.
-- **No MQL5 Expert Advisor (EA)**, DLLs, or WebRequest configuration required.
-- Keep **MetaTrader 5** open and logged in on the same Windows user privilege level (do not run MT5 "As Administrator" unless RawCharting is also elevated).
-- If you run multiple MT5 terminals simultaneously, click the connection status pill in the top-right bar to switch terminals or set a startup default.
 
-### Connect an AI model
-
-1. Open **AI → Settings** and choose a provider. For **OpenAI-compatible**, enter a base URL ending in the API version or a full Chat Completions URL. Local servers can use HTTP on localhost. Remote servers require HTTPS.
-2. Enter the exact model ID and your API key. A compatible endpoint that needs no authentication can use a blank key. Turn off **Allow chart tools** for models without function calling. Attach snapshots only to models with image support.
-3. Click **Save connection**. Changing provider, model, key or tool access starts a new conversation. Each provider and custom endpoint retains its own settings. Saving does not send a test request.
-4. Open **AI → Skills → Import SKILL.md**. Review the name, description and Markdown instructions, then choose **Save & Enable Skill**. The editor reads optional YAML front matter. It does not run scripts or load additional files. Toggle skills in the AI panel or mention one with `@skill-name` in a message.
-
-Messages include chart context, enabled or mentioned skills and attached images. With chart tools enabled the provider can request data, including snapshots, and change chart objects. Use providers and skill files you trust.
+- **No broker passwords** are ever entered or stored in RawCharting.
+- **No MQL5 Expert Advisors (EAs)**, custom DLLs, or WebRequest whitelists needed.
+- Keep **MetaTrader 5** running and logged in under the same Windows privilege level (do not run MT5 "As Administrator" unless RawCharting is launched identically).
+- Running multiple MT5 terminals simultaneously? Click the top-right connection status pill to switch between active terminals or set a default startup terminal.
 
 ---
 
-## Automatic GitHub Updates
+## Connecting an AI Provider & Importing `SKILL.md` Playbooks
 
-- On every launch, **RawCharting** checks GitHub **once** in the background (configured via `github_repo` in `version.json`).
-- **If no update is available**, the update button in the header stays disabled/unclickable.
-- **If a newer release is available**, RawCharting automatically downloads and stages it in `data/updates/`.
-  - The right-rail update button turns green and becomes clickable so you can view release notes and click **Restart & Update Now**, or simply close and reopen RawCharting on your next launch to apply it automatically.
-- Updates leave your Windows profile and legacy files in place.
+1. Open **AI → Settings** in the right panel and select a provider (**Google**, **OpenAI**, **Anthropic**, or **OpenAI-compatible**).
+   - For **OpenAI-compatible**, enter an HTTP `localhost` URL or HTTPS remote API base / Chat Completions endpoint.
+2. Enter your model ID and API key (a local unauthenticated server can leave the key blank). Disable **Allow chart tools** if the selected model does not support function calling, and attach snapshots only on vision-capable models.
+3. Click **Save connection** (changing provider, model, key, or tool access starts a clean session; each provider keeps its own settings).
+4. To import custom strategies or workflows, open **AI → Skills → Import SKILL.md**, inspect the front matter & Markdown instructions, and click **Save & Enable Skill**. Invoke any skill via the toggle list or type `@skill-name` in chat.
 
----
-
-## Publishing a Release (For Maintainers)
-
-1. Verify `version.json` points to your repository:
-   ```json
-   {
-     "version": "1.0.3",
-     "github_repo": "iSteal-it/RawCharting",
-     "channel": "releases"
-   }
-   ```
-2. For each new release:
-   - Bump `"version"` in `version.json` (e.g. `"1.0.4"`).
-   - Run **`build_release.bat`** to build `frontend/dist/` and create `release/RawCharting-v1.0.4-win64.zip` (cleanly excluding `data/`, `config.json`, `.venv/`, and `node_modules/`).
-   - Create a GitHub Release tagged **`v1.0.4`** and attach `RawCharting-v1.0.4-win64.zip`.
+> Messages include current chart context, enabled or mentioned skills, and any attached snapshots. Use trusted AI providers and `SKILL.md` playbooks only.
 
 ---
 
-## Repository Structure (Code vs User Data)
+## Configuration, Profile Isolation & `rawcharting.db`
 
-RawCharting stores user files in **`%LOCALAPPDATA%\RawCharting\profile`**. Paste that path into File Explorer. Back up the entire folder with the app closed. It includes drawings, notes, snapshots, journal books and settings, Markdown skills, Pine indicators, the watchlist, preferences, terminal settings, news sources and `config.json`. Treat backups as private. Saved AI provider keys are stored in plain text in `ai_settings.json`.
+All personal data stays cleanly separated from application code inside your Windows profile folder:
 
-On first setup or launch, RawCharting copies the old app's `data/` files and `config.json` into a new profile. It skips update staging and process IDs. Close the old app first. The original files remain as a backup and may contain your API key. Keep them private and use the release script to share the app. New saves go to the profile. Edit the profile's `config.json` for local overrides.
+- **Default Profile Location**: `%LOCALAPPDATA%\RawCharting\profile` (paste directly into File Explorer).
+- **Custom Profile Path**: Set `RAWCHARTING_DATA_DIR` to any absolute directory outside the installation folder before running `setup.bat`, `Launch_Chart.bat`, and `stopchart.bat`. Each profile maintains its own files and unique browser storage namespace (`window.rawChartingNamespace`).
+- **Database Engine**: Trade journal books, entries, settings, cash flows, equity readings, reviews, goals, saved price levels, notes, and floating canvas note cards are stored in **`database/rawcharting.db`** using SQLite WAL mode with FTS5 trigram search.
+- **Daily Automatic Backups**: On startup with an existing database, RawCharting writes one daily SQLite backup to `database/backups/` and retains the latest **3** copies automatically. Back up your entire profile folder if you also want screenshots, `SKILL.md` files, and Pine indicators preserved.
+- **Runtime Configuration (`config.json`)**: Copy `config.example.json` to `config.json` inside your profile (or root for legacy installs) to customize:
 
-All installations under one Windows account share the default profile. To choose a different folder, set `RAWCHARTING_DATA_DIR` to an absolute directory outside the installation before setup and use the same setting for launch and shutdown. Existing directories are used as-is, without importing legacy files. To restore a backup, put its contents in the selected folder before launching.
+```json
+{
+  "mt5_terminal_path": "",
+  "backend_host": "127.0.0.1",
+  "backend_port": 8765,
+  "frontend_port": 5173,
+  "github_repo": "",
+  "check_updates_on_launch": true
+}
+```
 
-Browser storage also holds journal mirrors, pending changes, cash flows, replay and demo sessions, and panel layout. These stay with the browser profile and site address. A file backup alone does not capture them. Allow edits to sync before closing the browser.
+> **Security Note**: AI provider API keys are saved in plain text inside `ai_settings.json` in your Windows profile directory. Keep profile backups private and never commit `config.json` or `data/` files. Disposable PID files and staged updates remain in the installation's `data/` folder.
 
-The installation keeps disposable runtime files in `data/` (process IDs and updates). Git ignores this folder, legacy `config.json`, dependencies and compiled frontend assets.
+---
+
+## Automatic Updates & Publishing Releases
+
+- On launch, when `check_updates_on_launch` is `true`, RawCharting checks GitHub Releases once in the background against `github_repo` configured in `version.json`.
+- If a newer release ZIP is available, it downloads and stages in `data/updates/` while turning the header update button green so you can inspect release notes and click **Restart & Update Now** (or apply automatically on next launch) without touching `%LOCALAPPDATA%\RawCharting\profile`.
+- **Creating a Local/Maintainer Release Package**:
+  1. Update `"version"` in `version.json`, `frontend/package.json`, and `frontend/package-lock.json`.
+  2. Run **`build_release.bat`** (or `build_release.bat --no-pause`) to compile `frontend/dist/` and package `release/RawCharting-v<version>-win64.zip` cleanly excluding `data/`, `config.json`, `backend/.venv/`, and `frontend/node_modules/`.
+  3. Attach the generated archive to a matching GitHub Release tag (e.g. `v1.4.0`).
+
+---
+
+## Troubleshooting
+
+- **"No MetaTrader 5 terminal is running"**: Ensure MetaTrader 5 is open, logged into a trading/demo account, and not elevated "As Administrator" separately from RawCharting.
+- **Ports `8765` or `5173` already in use**: Edit `backend_port` and `frontend_port` in `%LOCALAPPDATA%\RawCharting\profile\config.json` or stop the conflicting process / run `stopchart.bat`.
+- **Managed Exits or Pending Orders didn't trigger**: Confirm algorithmic/automated trading is enabled inside MT5 (`Algo Trading` green), the chart is attached to the matching terminal/login, and stops/targets satisfy the broker's minimum `trade_stops_level`.
+- **SQLite setup or FTS5 check error**: Re-run `setup.bat` or `backend\.venv\Scripts\python.exe backend\setup_storage.py` to inspect database schema version and integrity.
 
 ---
 
 ## Frequently Asked Questions (FAQ)
 
-### Is RawCharting really a 100% free TradingView alternative?
-Yes. RawCharting runs locally on your Windows machine with zero monthly fees, paywalls, or account tiers—giving you multi-indicator charts, custom Pine Script v5/v6 indicators, drawing tools, and bar/candle replay completely free.
+### Is RawCharting completely free?
+Yes. RawCharting runs locally on Windows 10/11 with no subscriptions, tiers, or paywalls — unlocking multi-chart layouts, unlimited indicators, Pine Script v5/v6 scripts, Seconds timeframes, candle replay, price alerts, and the full SQLite trade journal completely free.
 
-### Does RawCharting support candle replay and backtesting?
-Yes. RawCharting includes a built-in Candle & Bar Replay engine (`0.5x`–`100x` speed, step forward/rewind, sub-timeframe tick simulation) paired with a backtesting and Live Demo paper-trading simulator featuring draggable chart SL/TP lines.
+### Does RawCharting support candle replay and strategy backtesting?
+Yes. Click any candle to jump back in history, replay ticks/bars from `0.5x` to `100x`, step bar-by-bar, place simulated orders with draggable chart SL/TP lines, and measure P&L in USD and pips using real MT5 broker specs.
 
-### How does RawCharting get live market prices?
-RawCharting connects locally to your running MetaTrader 5 terminal via MetaQuotes' official Python IPC bridge, supporting forex, indices, gold/commodities, and crypto symbols provided by your MT5 broker.
+### Can I trade directly on MetaTrader 5 from RawCharting?
+Yes. Once linked to a running MT5 terminal, you can review and submit Market, Limit, Stop, and Stop-Limit orders directly from the trading bar, drag Entry/SL/TP lines visually on the canvas, close partial lots (`25%` / `50%` / `75%` / custom), set breakeven stops, and configure trailing/scale-out Managed Exits.
 
-### Does RawCharting support Pine Script?
-Yes. You can write, save, and apply Pine Script v5 and v6 indicators directly inside RawCharting, or ask the built-in AI Copilot to generate and apply Pine Script indicators for you.
+### Does RawCharting support Pine Script indicators?
+Yes. You can write, save, and run custom **Pine Script v5 and v6** indicators on background Web Workers directly in RawCharting — or ask the built-in AI Copilot to generate and apply indicators for you.
+
+### How does RawCharting store my drawings, notes, and journal safely across updates?
+All user data lives outside the code directory in `%LOCALAPPDATA%\RawCharting\profile` (with trade records and notes stored in `database/rawcharting.db` plus automatic daily backups), so updates, source upgrades, and clean reinstalls leave your charts, custom indicators, `SKILL.md` playbooks, and trade history intact.

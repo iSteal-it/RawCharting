@@ -1,9 +1,10 @@
+import { equityKey as key } from './profileStorage';
 import {api, type JournalEntry} from './api';
 import type {JournalStore,JournalAnalytics} from './journalStore';
 
 type Prices=Awaited<ReturnType<typeof api.journalEquity>>;
 type Sample={time:number; val:number; kind:'MT5'|'Estimate'|'Flat'};
-const key=(id:string)=>'rawcharting.journal.equity.v1.'+id;
+
 export function readings(id:string, account:string):Sample[]{
   try{
     const data=JSON.parse(localStorage.getItem(key(id))||'null');

@@ -113,7 +113,7 @@ def _build_canonical_spec(unit: str, count: int) -> TimeframeSpec | None:
             return None
         if count == 1440:
             return _build_canonical_spec("D", 1)
-        if count % 60 == 0 and (count // 60) in _NATIVE_HOUR_COUNTS:
+        if count >= 60 and count % 60 == 0:
             return _build_canonical_spec("h", count // 60)
         if count in _NATIVE_MINUTE_COUNTS:
             tf_id = f"{count}m"
@@ -328,7 +328,7 @@ def parse_timeframe(raw_tf: str | None) -> TimeframeSpec | None:
             return _build_canonical_spec("M", count)
         if prefix == "M":
             if not num_str:
-                return _build_canonical_spec("M", 1)
+                return None
             return _build_canonical_spec("m", count)
         if prefix == "S":
             if not num_str:

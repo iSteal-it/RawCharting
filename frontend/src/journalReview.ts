@@ -1,3 +1,4 @@
+import { reviewKey } from './profileStorage';
 import type { JournalEntry as Trade, JournalCustomFieldDef } from './api';
 import { toLocalDateKey, getJournalEntryEffectiveTime, type JournalAnalytics } from './journalStore';
 import { buildAnalyticsStatCard } from './journalAnalyticsUi';
@@ -16,7 +17,7 @@ export type Review = {
   plans: Record<string, string>;
   goals: Record<string, number>;
 };
-export const reviewKey = (id: string) => 'rawcharting.journal.review.v1.' + id;
+export { reviewKey };
 export function readReview(id: string): Review {
   const defaults = { saved: {}, notes: {}, templates: {}, plans: {}, goals: {} };
   try { return { ...defaults, ...JSON.parse(localStorage.getItem(reviewKey(id)) || '{}') }; }
@@ -32,7 +33,7 @@ export function matchesTrade(t: Trade, filter: Filter, zone?: string) {
     } else if (key === 'tag') {
       if (!t.tags.includes(value)) return false;
     } else if (key.startsWith('field.')) {
-      if (t.custom_fields?.[key.slice(6)] !== value) return false;
+      if (reviewValue(t, key.slice(6)) !== value) return false;
     } else if (String(t[key as keyof Trade]) !== value) return false;
   }
   return true;

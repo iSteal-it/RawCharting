@@ -25,6 +25,7 @@ export function copyBrokerControls() {
 type HistoryQuery = {period:string; start?:string; end?:string; page:number};
 export function brokerControls(deps:{
   manage:()=>void; warn:(text:string)=>void; refreshLayout:()=>void;
+  canReview?:()=>boolean;
   review:(ticket:Ticket,symbol:string)=>Promise<boolean|undefined>;
   history:(query:HistoryQuery)=>Promise<HistorySlice>;
   digits:()=>number|undefined; lookupRate:QuoteRateLookup;
@@ -88,6 +89,7 @@ export function brokerControls(deps:{
     onUpdateStops(id,patch) {
       const row=current(id);
       if(!row || !visible) return {ok:false,error:'Position changed. Refresh first.'};
+      if(deps.canReview && !deps.canReview()) return {ok:false,error:'Wait for the active MT5 review to finish first.'};
       const t=changeFor(row,false);
       if('sl' in patch) t.sl=patch.sl??undefined;
       if('tp' in patch) t.tp=patch.tp??undefined;

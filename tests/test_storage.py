@@ -33,23 +33,66 @@ class StorageTests(unittest.TestCase):
         self.cfg = config
         self.store = storage
 
+    def test_setup_checks_fresh_profile_and_existing_data(self):
+        import setup_storage
+        setup_storage.check_sqlite()
+        setup_storage.verify_database(self.store)
+        self.assertTrue(self.store._db.path.is_file())
+        self.store.save_note("Title", "preserve this")
+        self.store.save_journal_entry({"id": "trade", "symbol": "EURUSD"})
+        setup_storage.verify_database(self.store)
+        self.assertEqual(self.store.note_index("preserve")[0]["title"], "Title")
+        self.assertEqual(self.store.list_journal_entries()[0]["id"], "trade")
+        with self.store._db.transaction() as conn:
+            self.assertIsNone(conn.execute("SELECT 1 FROM documents WHERE key LIKE 'setup:%'").fetchone())
+
+    def test_setup_rejects_missing_features_or_incompatible_database(self):
+        import setup_storage
+        import sqlite3
+        with patch("sqlite3.connect", side_effect=sqlite3.OperationalError("no such module: fts5")):
+            with self.assertRaisesRegex(RuntimeError, "FTS5"):
+                setup_storage.check_sqlite()
+        self.assertFalse(self.store._db.path.exists())
+        with self.store._db.transaction() as conn:
+            conn.execute("PRAGMA user_version=99")
+        with self.assertRaisesRegex(RuntimeError, "Unsupported journal database version"):
+            setup_storage.verify_database(self.store)
+
+    def test_setup_rejects_incomplete_schema_and_write_failure(self):
+        import setup_storage
+        import sqlite3
+        with self.store._db.transaction() as conn:
+            conn.execute("""CREATE TRIGGER deny_probe BEFORE INSERT ON documents
+                         WHEN new.key LIKE 'setup:%' BEGIN SELECT raise(ABORT,'write denied'); END""")
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "write denied"):
+            setup_storage.verify_database(self.store)
+        with self.store._db.transaction() as conn:
+            conn.execute("DROP TRIGGER deny_probe")
+            conn.execute("DROP TRIGGER add_metrics")
+        with self.assertRaisesRegex(RuntimeError, "add_metrics"):
+            setup_storage.verify_database(self.store)
+
     def test_large_note_index_reads_only_requested_bodies(self):
         self.cfg.ensure_data_dirs()
         store = self.store
         rows = [dict(id=f"n{i}", title=f"Saved {i}", preview="text") for i in range(10000)]
         rows[-1].pop("preview")
-        store._write_notes_index(rows)
+        store._write_json(self.cfg.NOTES_INDEX_FILE, {"notes": rows})
         store._write_json(self.cfg.NOTES_DIR / "n9999.json",
                           dict(content_html="<p>Legacy &amp; searchable</p>", title="Saved 9999"))
-        with patch.object(store, "_read_json", wraps=store._read_json) as reads:
+        store.initialize_database()
+        with patch.object(store, "_read_json", side_effect=AssertionError("Unexpected JSON access")):
             self.assertEqual(len(store.note_index()), 10000)
-            self.assertEqual(reads.call_count, 1)
             bodies = store.note_bodies(["n9999", "n9999", "index", "absent"])
             self.assertEqual([n["id"] for n in bodies], ["n9999"])
-            self.assertEqual(reads.call_count, 2)
-            self.assertEqual(store.note_index("legacy &"), [rows[-1]])
-            self.assertEqual(store.note_index("searchable"), [rows[-1]])
-            self.assertEqual(reads.call_count, 5)
+            for term in ("legacy &", "searchable", "ga", "&"):
+                self.assertEqual([r["id"] for r in store.note_index(term)], ["n9999"])
+        note = store.save_note("Search", "a" * 200 + " beyond preview")
+        self.assertEqual(store.note_index("beyond")[0]["id"], note["id"])
+        store.save_note("Search", "updated", note["id"])
+        self.assertEqual(store.note_index("beyond"), [])
+        self.assertTrue(store.delete_note(note["id"]))
+        self.assertEqual(store.note_index("updated"), [])
         snap = '<div data-snapshot="true" data-symbol="EURUSD"><div>View</div><img></div>'
         self.assertEqual(store._note_preview(snap), "[Snapshot] EURUSD")
         self.assertEqual(store._note_preview(snap + "<p>Trade plan</p>"), "Trade plan")
@@ -57,6 +100,132 @@ class StorageTests(unittest.TestCase):
         result = store.note_index("FIND ME")
         self.assertEqual(result[0]["id"], saved["id"])
         self.assertNotIn("content_html", result[0])
+
+    def test_profile_database(self):
+        import sqlite3
+        store = self.store
+        self.assertEqual(store._db.path.name, "rawcharting.db")
+        ns = store.initialize_database()
+        self.assertTrue(ns)
+        for i in range(5):
+            store.save_journal_entry(dict(id=str(i), symbol="X" if i % 2 else "Y", traded_at=100+i))
+        self.assertEqual([r["id"] for r in store.list_journal_entries(symbol="Y", limit=1, offset=1)], ["2"])
+        self.assertEqual([r["id"] for r in store.list_journal_entries(start=102, end=104)], ["3","2"])
+        with self.assertRaises(ValueError):
+            with store._db.transaction():
+                store.delete_journal_entry("1")
+                raise ValueError("rollback")
+        self.assertEqual(len(store.list_journal_entries()), 5)
+        store.bind_journal_terminal("default", "term.exe", "1|A")
+        store.save_review("default", {"goals":{"weekly": 20}})
+        ops = [{"time_ms": 100, "amount": 50}]
+        for ts in (61000, 62000, 122000):
+            store.bulk_sync_mt5_journal_entries("1|A", [], terminal_path="term.exe",
+                cashflows=ops, equity={"time":ts, "val":ts})
+        store.upsert_mt5_sltp_cache(1, "A", {9:(12, 18)})
+        self.assertEqual(store.initialize_database(), ns)
+        self.assertEqual(store.get_mt5_sltp_cache(1, "A")[9]["tp"], 18)
+        self.assertEqual(store.get_mt5_sltp_cache(1, "B"), {})
+        data = store.journal_data("default")
+        self.assertEqual(data["cashflows"]["1|A"], ops)
+        self.assertEqual(data["review"]["goals"]["weekly"], 20)
+        self.assertEqual([s["time"] for s in data["equity"]["points"]], [62000, 122000])
+        self.assertFalse(list(self.cfg.JOURNAL_BOOKS_DIR.rglob("*.json")))
+        backup, = (store._db.path.parent / "backups").glob("*.db")
+        self.assertTrue(backup.name.startswith("rawcharting-"))
+        con = sqlite3.connect(backup)
+        try:
+            self.assertEqual(con.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+            self.assertEqual(con.execute("SELECT count(*) FROM trades").fetchone()[0], 5)
+        finally:
+            con.close()
+
+    def test_upgrade_and_manual_dashboard_edits(self):
+        import sqlite3
+        import database
+        store = self.store
+        self.cfg.ensure_data_dirs()
+        store._db.path.parent.mkdir()
+        conn = sqlite3.connect(store._db.path)
+        try:
+            conn.executescript(database.SCHEMA)
+            conn.execute("PRAGMA user_version=1")
+            conn.execute("INSERT INTO documents VALUES('registry',?)", (database.encode({
+                "active_journal_id": "default", "journals": [{"id":"default"}]}),))
+            row = store._normalize_journal_record({"status":"win", "pnl":5}, "a")
+            conn.execute("INSERT INTO trades VALUES(?,?,?,?,?,?,?,?,?,?)",
+                         ("default","a",1,1,"","","",5,database.encode(row),""))
+            conn.commit()
+        finally:
+            conn.close()
+        before = store.journal_data("default")
+        self.assertEqual(before["summary"]["netPnl"], 5)
+        saved = store.edit_journal("default", before["revision"], payload=dict(id="a",status="loss",pnl=-9))
+        self.assertEqual(saved["summary"]["netPnl"], -9)
+        removed = store.edit_journal("default", saved["revision"], delete_id="a")
+        self.assertEqual(removed["summary"]["totalEntries"], 0)
+        stale = store.edit_journal("default", before["revision"], payload=dict(id="b",status="win",pnl=2))
+        self.assertNotIn("summary", stale)
+
+    def test_dashboard_snapshot_and_invalidation(self):
+        store = self.store
+        store.initialize_database()
+        for i, (status, pnl) in enumerate([("win", 15), ("loss", -5), ("breakeven", 0),
+                                           ("open", 1000), ("planned", 1000)]):
+            store.save_journal_entry(dict(id=str(i), status=status, pnl=pnl, traded_at=100+i,
+                commission=-1, fee=-0.25, swap=0.5, lots=2, open_time=10, close_time=20,
+                rating=3, todos_total=2, todos_done=1, rr=2))
+        result = store.journal_data("default", limit=2)
+        self.assertEqual(len(result["entries"]), 2)
+        self.assertEqual(result["total"], 5)
+        totals = result["summary"]
+        for key, value in dict(totalEntries=5, openCount=1, plannedCount=1, winCount=1, lossCount=1,
+                               breakevenCount=1, winRatePct=50, lossRatePct=50, netPnl=10, grossProfit=15,
+                               grossLoss=5, profitFactor=3, avgPnl=10/3, totalLots=6, holdSum=30,
+                               ratingSum=15, todosDoneAll=5, totalCommission=-3, totalSwap=1.5,
+                               totalFees=-0.75, rrSum=6).items():
+            self.assertEqual(totals[key], value, key)
+        with patch.object(store._db, "trades", side_effect=AssertionError("Redundant full read")):
+            repeat = store.journal_data("default", known_revision=result["revision"])
+            self.assertTrue(repeat["unchanged"])
+            self.assertEqual(repeat["summary"], totals)
+        store.delete_journal_entry("1")
+        changed = store.journal_data("default", known_revision=result["revision"])
+        self.assertFalse(changed["unchanged"])
+        self.assertEqual(changed["summary"]["winRatePct"], 100)
+        self.assertIsNone(changed["summary"]["profitFactor"])
+        self.assertEqual(len(changed["entries"]), 4)
+
+    def test_dashboard_sync_scope_and_range_changes(self):
+        store = self.store
+        store.bind_journal_terminal("default", "terminal.exe", "acct")
+        store.save_journal_entry(dict(id="practice", status="win", pnl=500, traded_at=20))
+        store.save_journal_settings(account_config=dict(account_key="acct", start_date_ms=20,
+                                    end_mode="custom", end_date_ms=30))
+        trades = [dict(status="win", pnl=i, traded_at=i, source_trade_id=f"mt5:deal-{i}")
+                  for i in (10,20,30,40)]
+        snapshot = store.bulk_sync_mt5_journal_entries("acct", trades, terminal_path="terminal.exe")
+        self.assertEqual(snapshot["summary"]["netPnl"], 50)
+        revision = snapshot["revision"]
+        repeat = store.bulk_sync_mt5_journal_entries("acct", trades, terminal_path="terminal.exe",
+                                                      known_revision=revision)
+        self.assertTrue(repeat["unchanged"])
+        self.assertEqual(repeat["entries"], [])
+        store.save_journal_settings(account_config=dict(account_key="acct", start_date_ms=30))
+        narrowed = store.journal_data("default", known_revision=revision)
+        self.assertEqual(narrowed["summary"]["netPnl"], 30)
+        self.assertEqual(narrowed["summary"]["totalEntries"], 1)
+
+    def test_migration_only_once(self):
+        self.cfg.ensure_data_dirs()
+        directory = self.cfg.JOURNAL_BOOKS_DIR / "default"
+        store = self.store
+        store._write_json(directory / "index.json", {"entries":[{"id":"abc","symbol":"X"}]})
+        store._write_json(directory / "abc.json", {"content_html":"review"})
+        self.assertEqual(store.list_journal_entries()[0]["content_html"], "review")
+        self.assertTrue(store.delete_journal_entry("abc"))
+        self.assertEqual(store.list_journal_entries(), [])
+        self.assertTrue((directory / "abc.json").exists())
 
     def test_first_launch_and_restart(self):
         for name in ("drawings/X.json", "journal/books/default/a.json", "notes/snapshots/test.png",
@@ -238,3 +407,27 @@ class StorageTests(unittest.TestCase):
                 with self.assertRaises(HTTPException) as ctx:
                     asyncio.run(call)
                 self.assertEqual(ctx.exception.status_code, 404)
+
+    def test_profile_namespaces_are_unique_and_exposed(self):
+        import importlib
+        import main
+
+        ns_a = self.store.initialize_database()
+        self.assertTrue(ns_a)
+        self.assertEqual(self.store.initialize_database(), ns_a)
+        with patch.object(main.app.state, "profile_namespace", ns_a, create=True):
+            resp = main.browser_profile()
+            self.assertEqual(resp.body.decode(), f'window.rawChartingNamespace="{ns_a}";')
+
+        with tempfile.TemporaryDirectory() as other_dir:
+            with patch.dict(os.environ, RAWCHARTING_DATA_DIR=str(Path(other_dir) / "profile")):
+                import config
+                import storage
+                importlib.reload(config)
+                importlib.reload(storage)
+                ns_b = storage.initialize_database()
+                self.assertTrue(ns_b)
+                self.assertNotEqual(ns_a, ns_b)
+                self.assertEqual(storage._db.path.name, "rawcharting.db")
+            importlib.reload(config)
+            importlib.reload(storage)

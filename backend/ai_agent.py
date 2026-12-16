@@ -1129,7 +1129,7 @@ class AISession:
     turn_rounds_used: int = 0
     turn_model: str | None = None
     turn_fallback_from: str | None = None
-    turn_skill_ids: list[str] = field(default_factory=list)
+    turn_skill_ids: list[str] | None = None
 
 
 class GeminiChartAgent:
@@ -1820,7 +1820,7 @@ class GeminiChartAgent:
         prev_rounds = sess.turn_rounds_used
         prev_turn_model = sess.turn_model
         prev_fallback_from = sess.turn_fallback_from
-        prev_turn_skills = list(sess.turn_skill_ids)
+        prev_turn_skills = list(sess.turn_skill_ids) if sess.turn_skill_ids is not None else None
         sess.turn_rounds_used = 0
         sess.turn_model = None
         sess.turn_fallback_from = None
@@ -1880,7 +1880,7 @@ class GeminiChartAgent:
             raise ValueError("AI provider changed. Start a new conversation.")
         effective_skills = (
             list(sess.turn_skill_ids)
-            if sess.turn_skill_ids
+            if sess.turn_skill_ids is not None
             else list(active_skill_ids if active_skill_ids is not None else settings.get("active_skill_ids", []))
         )
 

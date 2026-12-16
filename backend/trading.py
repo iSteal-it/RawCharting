@@ -1,6 +1,6 @@
 """MT5 execution in a dedicated single-process worker, separate from chart and journal IPC."""
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 import secrets
 import time
 from typing import Literal
@@ -121,13 +121,15 @@ def snapshot(symbol, status):
     account = mt5.account_info()
     if account is None:
         raise ValueError("Could not refresh MT5 account totals.")
+    offset_ms = int(status.get("server_offset_ms") or 0)
+    offset_sec = int(round(offset_ms / 1000))
     return dict(balance=status["account_balance"], equity=status["account_equity"],
                 margin=account.margin, free=account.margin_free, level=account.margin_level,
                 leverage=account.leverage, floating=account.profit, swap=sum(p.swap for p in positions),
                 digits=info.digits if info else None, maximum=info.volume_max if info else None,
                 tickProfit=info.trade_tick_value_profit if info else None,
                 tickLoss=info.trade_tick_value_loss if info else None,
-                positionTimes={p.ticket: p.time * 1000 for p in positions},
+                positionTimes={p.ticket: p.time * 1000 - offset_ms for p in positions},
                 currency=status["account_currency"], bid=tick.bid if tick else None,
                 ask=tick.ask if tick else None, minimum=info.volume_min if info else None,
                 step=info.volume_step if info else None, tickSize=(info.trade_tick_size or info.point) if info else None,
@@ -136,7 +138,8 @@ def snapshot(symbol, status):
                 notices=[v for a,v in _notices if a == identity(status)][-3:],
                 positions=[[p.ticket,p.symbol,KINDS.get(p.type),p.volume,p.price_open,p.sl,p.tp,p.profit]
                            for p in positions],
-                orders=[[o.ticket,o.symbol,KINDS.get(o.type),o.volume_current,o.price_open,o.sl,o.tp,o.price_stoplimit,o.time_expiration]
+                orders=[[o.ticket,o.symbol,KINDS.get(o.type),o.volume_current,o.price_open,o.sl,o.tp,o.price_stoplimit,
+                         (o.time_expiration - offset_sec) if o.time_expiration else 0]
                         for o in orders])
 
 
@@ -144,7 +147,7 @@ def multiple(value, step):
     return step > 0 and Decimal(str(value)) % Decimal(str(step)) == 0
 
 
-def build_order(symbol, ticket, details):
+def build_order(symbol, ticket, details, server_offset_sec=0):
     kind = ticket.kind
     if kind == "CANCEL":
         orders = mt5.orders_get(ticket=ticket.ticket) if ticket.ticket else None
@@ -246,7 +249,7 @@ def build_order(symbol, ticket, details):
     if pending:
         result.update(price=ticket.price, type_time=mt5.ORDER_TIME_GTC)
         if ticket.expires:
-            result.update(type_time=mt5.ORDER_TIME_SPECIFIED, expiration=ticket.expires)
+            result.update(type_time=mt5.ORDER_TIME_SPECIFIED, expiration=int(ticket.expires) + int(server_offset_sec))
         if ticket.kind == "MODIFY":
             result.update(action=mt5.TRADE_ACTION_MODIFY, order=ticket.ticket)
             for key in ("volume","type","type_filling","comment"):
@@ -287,7 +290,8 @@ def trade(action, req):
     if action not in ("review", "send") or not ticket:
         raise ValueError("Missing order details.")
     details = {}
-    order = build_order(req.symbol, ticket, details)
+    offset_sec = int(round((status.get("server_offset_ms") or 0) / 1000))
+    order = build_order(req.symbol, ticket, details, server_offset_sec=offset_sec)
     account, terminal = check_identity(req.account)
     stopping = ticket.kind == "PLAN" and not (ticket.trail or ticket.targets)
     if not stopping and (not account.trade_allowed or not account.trade_expert or
@@ -342,9 +346,13 @@ def check_order(order):
 
 
 def validate_plan(ticket, position, info):
-    step = info.trade_tick_size or info.point
-    if ticket.trail and not multiple(ticket.trail, step):
-        raise ValueError(f"Trail distance must follow tick size {step}.")
+    step = info.trade_tick_size or getattr(info, "point", 0)
+    stops = float(getattr(info, "trade_stops_level", 0) or 0) * float(getattr(info, "point", 0) or 0)
+    if ticket.trail:
+        if not multiple(ticket.trail, step):
+            raise ValueError(f"Trail distance must follow tick size {step}.")
+        if stops and ticket.trail + 1e-12 < stops:
+            raise ValueError(f"Trail distance must be at least broker stop distance ({stops}).")
     if not ticket.targets:
         return
     tick = mt5.symbol_info_tick(position.symbol)
@@ -392,7 +400,13 @@ def service_plans(chart):
                 lots = targets[0][1]
                 change = Ticket(kind="CLOSE", ticket=key, volume=lots, expected=p.volume)
             elif trail and (mark-p.price_open)*side >= trail:
-                stop = round(mark - side*trail, info.digits)
+                step = info.trade_tick_size or getattr(info, "point", 0)
+                if step > 0:
+                    step_dec = Decimal(str(step))
+                    raw_stop = Decimal(str(mark)) - Decimal(str(side)) * Decimal(str(trail))
+                    stop = float((raw_stop / step_dec).quantize(Decimal("1"), rounding=ROUND_HALF_UP) * step_dec)
+                else:
+                    stop = round(mark - side*trail, info.digits)
                 if p.sl and (stop-p.sl)*side <= 0:
                     continue
                 change = Ticket(kind="PROTECT", ticket=key, sl=stop, tp=p.tp or None, volume=p.volume)

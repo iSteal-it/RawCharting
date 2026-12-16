@@ -1,3 +1,4 @@
+import { profileKey } from './profileStorage';
 import type { JournalEntry, JournalSettingsResponse, Mt5BalanceOperation } from './api';
 import type { JournalStore } from './journalStore';
 import { normalizeJournalEntry } from './journalStore';
@@ -15,12 +16,17 @@ export type Archive = {
 
 export async function backupBook(store: JournalStore) {
   const id = store.getActiveJournalId();
+  const ready = () => store.hasCompleteHistory() &&
+    (store.getActiveJournal()?.entry_count ?? 0) <= store.getEntries().length;
+  if (!ready()) await store.syncFromServer(id);
+  if (id !== store.getActiveJournalId()) throw Error('Journal changed. Start the backup again.');
+  if (!ready()) throw Error('Backup stopped. Reconnect to the local app and wait for the full journal to load.');
   const settings = store.getSettings();
   const archive: Archive = { format:'rawcharting-book-1', name: store.getActiveJournal()?.name || 'Journal',
     settings, entries:store.getEntries(), cashflows:store.getBalanceOps(settings.last_account_key),
     images:{}, preferences:{} };
   for (const prefix of prefixes) {
-    const value = localStorage.getItem(prefix+id);
+    const value = localStorage.getItem(profileKey(prefix + id));
     if (value !== null) archive.preferences[prefix] = value;
   }
   for (const entry of archive.entries) {
@@ -54,7 +60,9 @@ export async function restoreBook(store: JournalStore, archive: Archive) {
     if (value != null && !JSON.parse(value)) throw Error('Invalid preferences.');
   }
   const res = await fetch('/api/storage/journal/restore', { method:'POST', headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({ ...archive, preferences:undefined, cashflows:undefined }) });
+    body:JSON.stringify({ ...archive, preferences:undefined,
+      points:JSON.parse(archive.preferences?.[prefixes[2]] || '{}').points,
+      review:JSON.parse(archive.preferences?.[prefixes[0]] || 'null') }) });
   if (res.status === 404) throw Error('Restart the RawCharting backend to enable importing journal copies.');
   if (!res.ok) throw Error('Could not create a copy. Check the file and the journal account.');
   const book = await res.json();
@@ -62,7 +70,7 @@ export async function restoreBook(store: JournalStore, archive: Archive) {
   await store.loadJournalsFromServer();
   for (const prefix of prefixes) {
     const value = archive.preferences?.[prefix];
-    if (typeof value === 'string') localStorage.setItem(prefix + book.id, value);
+    if (typeof value === 'string') localStorage.setItem(profileKey(prefix + book.id), value);
   }
   return book.name;
 }

@@ -1,0 +1,1588 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>RawCharting v1.4.0 — Free TradingView Alternative with MT5 Bridge, AI Copilot &amp; Bar Replay</title>
+    <meta
+      name="description"
+      content="RawCharting is a 100% free, lightweight, open-source TradingView alternative for Windows with direct MetaTrader 5 (MT5) integration, candle &amp; bar replay, backtesting simulator, Pine Script v5/v6, SQLite FTS5 Trade Journal, and built-in AI copilot."
+    />
+    <meta
+      name="keywords"
+      content="RawCharting, free TradingView alternative, MetaTrader 5 charting, MT5 bridge, free bar replay, candle replay software, Pine Script v6, backtesting simulator, open source trading journal, AI chart analysis"
+    />
+    <link rel="canonical" href="https://isteal-it.github.io/RawCharting/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="RawCharting" />
+    <meta property="og:url" content="https://isteal-it.github.io/RawCharting/" />
+    <meta property="og:title" content="RawCharting v1.4.0 — Free Minimalist TradingView Alternative for MT5" />
+    <meta
+      property="og:description"
+      content="Unlimited indicators, Seconds &amp; 21 MT5 timeframes, Pine Script v5/v6 workers, free 0.5x–100x candle replay, direct MT5 execution, AI chart copilot, and SQLite Trade Journal — zero subscriptions."
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="RawCharting v1.4.0 — Free TradingView Alternative with MT5 &amp; AI" />
+    <meta
+      name="twitter:description"
+      content="100% free Windows desktop charting workspace for MetaTrader 5 traders. No paywalls, no EAs, no broker passwords."
+    />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23151619'/%3E%3Crect x='7' y='13' width='4' height='10' rx='1' fill='%2310b981'/%3E%3Cline x1='9' y1='9' x2='9' y2='25' stroke='%2310b981' stroke-width='1.8'/%3E%3Crect x='14' y='10' width='4' height='8' rx='1' fill='%23f43f5e'/%3E%3Cline x1='16' y1='7' x2='16' y2='22' stroke='%23f43f5e' stroke-width='1.8'/%3E%3Crect x='21' y='7' width='4' height='12' rx='1' fill='%233b82f6'/%3E%3Cline x1='23' y1='5' x2='23' y2='23' stroke='%233b82f6' stroke-width='1.8'/%3E%3C/svg%3E"
+    />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "name": "RawCharting",
+        "softwareVersion": "1.4.0",
+        "operatingSystem": "Windows 10, Windows 11 (64-bit)",
+        "applicationCategory": "FinanceApplication",
+        "url": "https://isteal-it.github.io/RawCharting/",
+        "downloadUrl": "https://github.com/iSteal-it/RawCharting/releases/latest",
+        "description": "Free, open-source, minimalist TradingView alternative for Windows with direct MetaTrader 5 live streaming and trading, candle and bar replay, backtesting, Pine Script v5/v6 workers, SQLite FTS5 Trade Journal, and AI chart copilot.",
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        }
+      }
+    </script>
+    <style>
+      :root {
+        --bg-root: #ffffff;
+        --bg-panel: #f8fafc;
+        --bg-elevated: #f1f5f9;
+        --bg-hover: #e2e8f0;
+        --border: #dde3ec;
+        --text-primary: #131722;
+        --text-secondary: #526075;
+        --accent: #2962ff;
+        --accent-hover: #1e53e5;
+        --accent-soft: rgba(41, 98, 255, 0.1);
+        --green: #089981;
+        --green-soft: rgba(8, 153, 129, 0.12);
+        --red: #e11d48;
+        --red-soft: rgba(225, 29, 72, 0.12);
+        --amber: #d97706;
+        --shadow: 0 20px 50px rgba(15, 23, 42, 0.08);
+        --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+        --font-mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+        --radius: 14px;
+      }
+
+      html.dark {
+        --bg-root: #151619;
+        --bg-panel: #1a1d24;
+        --bg-elevated: #222630;
+        --bg-hover: #2c3240;
+        --border: #2e3443;
+        --text-primary: #e6ebf5;
+        --text-secondary: #94a3b8;
+        --accent: #3b82f6;
+        --accent-hover: #2563eb;
+        --accent-soft: rgba(59, 130, 246, 0.16);
+        --green: #10b981;
+        --green-soft: rgba(16, 185, 129, 0.14);
+        --red: #f43f5e;
+        --red-soft: rgba(244, 63, 94, 0.14);
+        --amber: #f59e0b;
+        --shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
+        color-scheme: dark;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html {
+        scroll-behavior: smooth;
+      }
+
+      body {
+        margin: 0;
+        font-family: var(--font-sans);
+        background: var(--bg-root);
+        color: var(--text-primary);
+        line-height: 1.6;
+        -webkit-font-smoothing: antialiased;
+        overflow-x: hidden;
+      }
+
+      a {
+        color: inherit;
+        text-decoration: none;
+      }
+
+      button {
+        font: inherit;
+        color: inherit;
+        cursor: pointer;
+      }
+
+      code, pre {
+        font-family: var(--font-mono);
+      }
+
+      :not(pre) > code {
+        font-size: 0.85em;
+        padding: 1px 5px;
+        border-radius: 5px;
+        background: var(--bg-elevated);
+        border: 1px solid var(--border);
+      }
+
+      .container {
+        width: min(1160px, calc(100% - 32px));
+        margin-inline: auto;
+      }
+
+      /* Top Nav */
+      .site-header {
+        position: sticky;
+        top: 0;
+        z-index: 40;
+        backdrop-filter: blur(14px);
+        background: color-mix(in srgb, var(--bg-root) 86%, transparent);
+        border-bottom: 1px solid var(--border);
+      }
+
+      .nav-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        min-height: 64px;
+      }
+
+      .brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        font-weight: 700;
+        font-size: 1.05rem;
+        letter-spacing: -0.02em;
+      }
+
+      .version-badge {
+        font-family: var(--font-mono);
+        font-size: 0.72rem;
+        font-weight: 600;
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: var(--green-soft);
+        color: var(--green);
+        border: 1px solid color-mix(in srgb, var(--green) 35%, transparent);
+      }
+
+      .nav-links {
+        display: flex;
+        align-items: center;
+        gap: 22px;
+        font-size: 0.9rem;
+        color: var(--text-secondary);
+      }
+
+      .nav-links a:hover {
+        color: var(--text-primary);
+      }
+
+      .nav-actions {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+
+      .icon-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 36px;
+        height: 36px;
+        border-radius: 10px;
+        background: var(--bg-panel);
+        border: 1px solid var(--border);
+        transition: background 0.15s ease, border-color 0.15s ease;
+      }
+
+      .icon-btn:hover {
+        background: var(--bg-hover);
+      }
+
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        padding: 10px 18px;
+        border-radius: 10px;
+        font-size: 0.9rem;
+        font-weight: 600;
+        border: 1px solid var(--border);
+        background: var(--bg-panel);
+        transition: transform 0.12s ease, background 0.15s ease, border-color 0.15s ease;
+      }
+
+      .btn:hover {
+        background: var(--bg-hover);
+        transform: translateY(-1px);
+      }
+
+      .btn-primary {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #ffffff;
+      }
+
+      .btn-primary:hover {
+        background: var(--accent-hover);
+        border-color: var(--accent-hover);
+      }
+
+      /* Hero */
+      .hero {
+        position: relative;
+        padding: 64px 0 40px;
+        background:
+          radial-gradient(900px 380px at 50% -60px, color-mix(in srgb, var(--accent) 18%, transparent), transparent 70%),
+          radial-gradient(700px 320px at 85% 20px, color-mix(in srgb, var(--green) 11%, transparent), transparent 70%);
+      }
+
+      .hero-grid {
+        display: grid;
+        grid-template-columns: 1fr;
+        gap: 36px;
+        align-items: center;
+      }
+
+      .hero-copy {
+        text-align: center;
+        max-width: 820px;
+        margin-inline: auto;
+      }
+
+      .eyebrow {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 5px 12px;
+        border-radius: 999px;
+        background: var(--bg-panel);
+        border: 1px solid var(--border);
+        font-size: 0.8rem;
+        color: var(--text-secondary);
+        margin-bottom: 18px;
+      }
+
+      .eyebrow .dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: var(--green);
+        box-shadow: 0 0 0 4px var(--green-soft);
+      }
+
+      h1 {
+        margin: 0 0 16px;
+        font-size: clamp(2.15rem, 4.6vw, 3.45rem);
+        line-height: 1.1;
+        letter-spacing: -0.03em;
+      }
+
+      .gradient-text {
+        background: linear-gradient(135deg, var(--accent) 0%, var(--green) 100%);
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+      }
+
+      .hero-lead {
+        margin: 0 auto 26px;
+        max-width: 680px;
+        font-size: 1.08rem;
+        color: var(--text-secondary);
+      }
+
+      .hero-cta {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 12px;
+        margin-bottom: 22px;
+      }
+
+      .hero-cta .btn {
+        padding: 12px 22px;
+        font-size: 0.96rem;
+      }
+
+      .trust-pills {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 10px;
+        font-size: 0.8rem;
+        color: var(--text-secondary);
+      }
+
+      .trust-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 11px;
+        border-radius: 999px;
+        background: var(--bg-panel);
+        border: 1px solid var(--border);
+      }
+
+      /* Interactive Mock Chart Window */
+      .app-window {
+        border-radius: 16px;
+        border: 1px solid var(--border);
+        background: var(--bg-panel);
+        box-shadow: var(--shadow);
+        overflow: hidden;
+      }
+
+      .app-topbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 10px 14px;
+        border-bottom: 1px solid var(--border);
+        background: var(--bg-elevated);
+        font-size: 0.82rem;
+      }
+
+      .topbar-left,
+      .topbar-right {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .sym-tab,
+      .replay-toggle {
+        padding: 4px 10px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--bg-panel);
+        color: var(--text-secondary);
+        font-size: 0.8rem;
+        font-weight: 600;
+      }
+
+      .sym-tab.active,
+      .replay-toggle.active {
+        background: var(--accent-soft);
+        border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+        color: var(--accent);
+      }
+
+      .mt5-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 10px;
+        border-radius: 8px;
+        background: var(--green-soft);
+        color: var(--green);
+        font-weight: 600;
+        font-size: 0.78rem;
+      }
+
+      .app-body {
+        display: grid;
+        grid-template-columns: 44px 1fr 250px;
+        min-height: 360px;
+      }
+
+      .tool-rail {
+        border-right: 1px solid var(--border);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        padding: 10px 0;
+        gap: 10px;
+        background: var(--bg-panel);
+      }
+
+      .rail-dot {
+        width: 28px;
+        height: 28px;
+        border-radius: 7px;
+        border: 1px solid var(--border);
+        display: grid;
+        place-items: center;
+        color: var(--text-secondary);
+        font-size: 0.76rem;
+        background: var(--bg-root);
+      }
+
+      .rail-dot.active {
+        color: var(--accent);
+        border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+        background: var(--accent-soft);
+      }
+
+      .chart-stage {
+        position: relative;
+        background: var(--bg-root);
+        padding: 12px;
+        display: flex;
+        flex-direction: column;
+      }
+
+      .chart-hud {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        font-size: 0.78rem;
+        margin-bottom: 6px;
+      }
+
+      .chart-ohlc {
+        font-family: var(--font-mono);
+        color: var(--text-secondary);
+      }
+
+      .chart-ohlc strong {
+        color: var(--text-primary);
+      }
+
+      .up-val { color: var(--green); }
+      .dn-val { color: var(--red); }
+
+      #preview-canvas {
+        width: 100%;
+        height: 295px;
+        display: block;
+      }
+
+      .right-rail {
+        border-left: 1px solid var(--border);
+        background: var(--bg-panel);
+        padding: 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        font-size: 0.8rem;
+      }
+
+      .side-heading {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-weight: 700;
+        font-size: 0.78rem;
+        color: var(--text-secondary);
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+      }
+
+      .watch-item {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 7px 9px;
+        border-radius: 8px;
+        background: var(--bg-root);
+        border: 1px solid var(--border);
+        font-family: var(--font-mono);
+        font-size: 0.78rem;
+      }
+
+      .watch-item.selected {
+        border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+        background: var(--accent-soft);
+      }
+
+      .ai-note {
+        margin-top: auto;
+        padding: 10px;
+        border-radius: 10px;
+        background: var(--bg-elevated);
+        border: 1px solid var(--border);
+        font-size: 0.77rem;
+        color: var(--text-secondary);
+      }
+
+      .ai-note strong {
+        color: var(--text-primary);
+        display: block;
+        margin-bottom: 4px;
+      }
+
+      /* Sections */
+      section {
+        padding: 64px 0;
+      }
+
+      .section-alt {
+        background: var(--bg-panel);
+        border-top: 1px solid var(--border);
+        border-bottom: 1px solid var(--border);
+      }
+
+      .section-head {
+        max-width: 700px;
+        margin: 0 auto 38px;
+        text-align: center;
+      }
+
+      .section-head h2 {
+        margin: 0 0 10px;
+        font-size: clamp(1.65rem, 3vw, 2.3rem);
+        letter-spacing: -0.02em;
+      }
+
+      .section-head p {
+        margin: 0;
+        color: var(--text-secondary);
+      }
+
+      /* Stats Strip */
+      .stats-grid {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 14px;
+      }
+
+      .stat-card {
+        padding: 20px;
+        border-radius: var(--radius);
+        background: var(--bg-panel);
+        border: 1px solid var(--border);
+      }
+
+      .stat-num {
+        font-family: var(--font-mono);
+        font-size: 1.65rem;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+        margin-bottom: 4px;
+      }
+
+      .stat-label {
+        font-size: 0.86rem;
+        color: var(--text-secondary);
+      }
+
+      /* Feature Tabs */
+      .tab-bar {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 8px;
+        margin-bottom: 24px;
+      }
+
+      .feature-tab {
+        padding: 9px 16px;
+        border-radius: 10px;
+        border: 1px solid var(--border);
+        background: var(--bg-panel);
+        color: var(--text-secondary);
+        font-weight: 600;
+        font-size: 0.88rem;
+      }
+
+      .feature-tab.active {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #ffffff;
+      }
+
+      .feature-panel {
+        display: none;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 16px;
+      }
+
+      .feature-panel.active {
+        display: grid;
+      }
+
+      .card {
+        padding: 22px;
+        border-radius: var(--radius);
+        background: var(--bg-panel);
+        border: 1px solid var(--border);
+      }
+
+      .section-alt .card {
+        background: var(--bg-root);
+      }
+
+      .card-tag {
+        display: inline-block;
+        font-family: var(--font-mono);
+        font-size: 0.74rem;
+        padding: 3px 8px;
+        border-radius: 6px;
+        background: var(--accent-soft);
+        color: var(--accent);
+        margin-bottom: 10px;
+      }
+
+      .card h3 {
+        margin: 0 0 8px;
+        font-size: 1.05rem;
+      }
+
+      .card p {
+        margin: 0;
+        font-size: 0.9rem;
+        color: var(--text-secondary);
+      }
+
+      /* Comparison Table */
+      .table-wrap {
+        overflow-x: auto;
+        border-radius: var(--radius);
+        border: 1px solid var(--border);
+        background: var(--bg-root);
+      }
+
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 0.92rem;
+      }
+
+      th, td {
+        padding: 14px 18px;
+        text-align: left;
+        border-bottom: 1px solid var(--border);
+      }
+
+      th {
+        background: var(--bg-elevated);
+        font-weight: 700;
+        font-size: 0.85rem;
+      }
+
+      tr:last-child td {
+        border-bottom: 0;
+      }
+
+      .check-free {
+        color: var(--green);
+        font-weight: 600;
+      }
+
+      .paid-limit {
+        color: var(--text-secondary);
+      }
+
+      /* Release Highlights & Architecture */
+      .release-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 18px;
+      }
+
+      .release-list {
+        margin: 0;
+        padding-left: 18px;
+        color: var(--text-secondary);
+        font-size: 0.92rem;
+      }
+
+      .release-list li + li {
+        margin-top: 8px;
+      }
+
+      .release-list strong {
+        color: var(--text-primary);
+      }
+
+      /* Install Steps */
+      .install-card {
+        max-width: 880px;
+        margin-inline: auto;
+        padding: 26px;
+        border-radius: var(--radius);
+        background: var(--bg-root);
+        border: 1px solid var(--border);
+      }
+
+      .install-tabs {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-bottom: 20px;
+      }
+
+      .install-pane {
+        display: none;
+      }
+
+      .install-pane.active {
+        display: block;
+      }
+
+      .step-list {
+        list-style: none;
+        padding: 0;
+        margin: 0;
+        display: grid;
+        gap: 12px;
+      }
+
+      .step-item {
+        display: flex;
+        gap: 14px;
+        align-items: flex-start;
+        padding: 14px;
+        border-radius: 10px;
+        background: var(--bg-panel);
+        border: 1px solid var(--border);
+      }
+
+      .step-num {
+        flex: none;
+        width: 28px;
+        height: 28px;
+        border-radius: 8px;
+        display: grid;
+        place-items: center;
+        font-family: var(--font-mono);
+        font-weight: 700;
+        font-size: 0.85rem;
+        background: var(--accent-soft);
+        color: var(--accent);
+      }
+
+      .code-box {
+        position: relative;
+        margin-top: 16px;
+        padding: 14px 16px;
+        border-radius: 10px;
+        background: var(--bg-elevated);
+        border: 1px solid var(--border);
+        font-size: 0.83rem;
+        overflow-x: auto;
+      }
+
+      /* FAQ */
+      .faq-list {
+        max-width: 820px;
+        margin-inline: auto;
+        display: grid;
+        gap: 10px;
+      }
+
+      details.faq-item {
+        border-radius: 12px;
+        border: 1px solid var(--border);
+        background: var(--bg-panel);
+        padding: 16px 20px;
+      }
+
+      details.faq-item summary {
+        font-weight: 600;
+        cursor: pointer;
+        list-style: none;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+
+      details.faq-item summary::-webkit-details-marker {
+        display: none;
+      }
+
+      details.faq-item summary::after {
+        content: "+";
+        font-family: var(--font-mono);
+        font-size: 1.1rem;
+        color: var(--text-secondary);
+      }
+
+      details.faq-item[open] summary::after {
+        content: "−";
+      }
+
+      details.faq-item p {
+        margin: 10px 0 0;
+        font-size: 0.92rem;
+        color: var(--text-secondary);
+      }
+
+      /* Footer */
+      footer {
+        border-top: 1px solid var(--border);
+        padding: 34px 0 42px;
+        font-size: 0.86rem;
+        color: var(--text-secondary);
+      }
+
+      .footer-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+      }
+
+      .footer-links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 18px;
+      }
+
+      .footer-links a:hover {
+        color: var(--text-primary);
+      }
+
+      @media (max-width: 960px) {
+        .stats-grid {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+        .feature-panel.active {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+        .app-body {
+          grid-template-columns: 44px 1fr;
+        }
+        .right-rail {
+          display: none;
+        }
+        .release-grid {
+          grid-template-columns: 1fr;
+        }
+      }
+
+      @media (max-width: 680px) {
+        .nav-links {
+          display: none;
+        }
+        .stats-grid,
+        .feature-panel.active {
+          grid-template-columns: 1fr;
+        }
+        .tool-rail {
+          display: none;
+        }
+        .app-body {
+          grid-template-columns: 1fr;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="container nav-row">
+        <a class="brand" href="#top" aria-label="RawCharting home">
+          <svg width="26" height="26" viewBox="0 0 32 32" aria-hidden="true">
+            <rect width="32" height="32" rx="8" fill="#1a1d24" stroke="#2e3443" />
+            <rect x="7" y="13" width="4" height="10" rx="1" fill="#10b981" />
+            <line x1="9" y1="8" x2="9" y2="25" stroke="#10b981" stroke-width="1.8" />
+            <rect x="14" y="10" width="4" height="8" rx="1" fill="#f43f5e" />
+            <line x1="16" y1="7" x2="16" y2="22" stroke="#f43f5e" stroke-width="1.8" />
+            <rect x="21" y="7" width="4" height="12" rx="1" fill="#3b82f6" />
+            <line x1="23" y1="5" x2="23" y2="23" stroke="#3b82f6" stroke-width="1.8" />
+          </svg>
+          <span>RawCharting</span>
+          <span class="version-badge">v1.4.0</span>
+        </a>
+
+        <nav class="nav-links" aria-label="Primary sections">
+          <a href="#features">Features</a>
+          <a href="#compare">Compare</a>
+          <a href="#release">v1.4.0</a>
+          <a href="#install">Install</a>
+          <a href="#faq">FAQ</a>
+        </nav>
+
+        <div class="nav-actions">
+          <button
+            type="button"
+            class="icon-btn"
+            id="theme-toggle"
+            aria-label="Toggle Light and Dark theme"
+            title="Switch Light / Dark theme"
+          >
+            ☀
+          </button>
+          <a
+            class="btn"
+            href="https://github.com/iSteal-it/RawCharting"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            GitHub
+          </a>
+          <a
+            class="btn btn-primary"
+            href="https://github.com/iSteal-it/RawCharting/releases/latest"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Download ZIP
+          </a>
+        </div>
+      </div>
+    </header>
+
+    <main id="top">
+      <section class="hero">
+        <div class="container hero-grid">
+          <div class="hero-copy">
+            <div class="eyebrow">
+              <span class="dot" aria-hidden="true"></span>
+              <span>Free &amp; Open-Source Windows Desktop Workspace · Now v1.4.0</span>
+            </div>
+            <h1>
+              Minimalist Pro Charting &amp; MT5 Workspace —
+              <span class="gradient-text">100% Free Forever</span>
+            </h1>
+            <p class="hero-lead">
+              Built for MetaTrader 5 traders who refuse monthly paywalls. Get multi-chart layouts, Seconds &amp; 21 MT5 timeframes, parallel Pine Script v5/v6 indicators, 0.5x–100x candle replay, direct MT5 execution, SQLite Trade Journal analytics, and an autonomous AI Chart Copilot — running locally on your PC.
+            </p>
+            <div class="hero-cta">
+              <a
+                class="btn btn-primary"
+                href="https://github.com/iSteal-it/RawCharting/releases/latest"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Download RawCharting v1.4.0 (Win64)
+              </a>
+              <a class="btn" href="#features">Explore All Features</a>
+              <a
+                class="btn"
+                href="https://github.com/iSteal-it/RawCharting"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Source Code
+              </a>
+            </div>
+            <div class="trust-pills">
+              <span class="trust-pill">Windows 10 / 11 (64-bit)</span>
+              <span class="trust-pill">Zero Subscriptions</span>
+              <span class="trust-pill">No Broker Passwords or EAs</span>
+              <span class="trust-pill">Local SQLite (<code>rawcharting.db</code>)</span>
+            </div>
+          </div>
+
+          <!-- Interactive Workspace Preview -->
+          <div class="app-window" aria-label="Interactive RawCharting workspace preview">
+            <div class="app-topbar">
+              <div class="topbar-left">
+                <button type="button" class="sym-tab active" data-sym="XAUUSD">XAUUSD · 15m</button>
+                <button type="button" class="sym-tab" data-sym="EURUSD">EURUSD · 1h</button>
+                <button type="button" class="sym-tab" data-sym="BTCUSD">BTCUSD · 5s</button>
+              </div>
+              <div class="topbar-right">
+                <button type="button" class="replay-toggle" id="replay-step-btn" title="Step bar replay simulation">
+                  ▶ Bar Replay (10x)
+                </button>
+                <span class="mt5-pill">● MT5 Connected · Direct Bridge</span>
+              </div>
+            </div>
+
+            <div class="app-body">
+              <div class="tool-rail" aria-hidden="true">
+                <div class="rail-dot active" title="Crosshair">+</div>
+                <div class="rail-dot" title="Trendline">⁄</div>
+                <div class="rail-dot" title="Horizontal Line">―</div>
+                <div class="rail-dot" title="Supply / Demand Box">□</div>
+                <div class="rail-dot" title="Fibonacci Retracement">≡</div>
+                <div class="rail-dot" title="Chart Note Card">✎</div>
+              </div>
+
+              <div class="chart-stage">
+                <div class="chart-hud">
+                  <div class="chart-ohlc" id="chart-hud-text">
+                    <strong>XAUUSD</strong> · 15m · O 2742.40 H 2748.90 L 2740.10 C <span class="up-val">2747.85</span> · Pine EMA(20) + Replay Sim Active
+                  </div>
+                  <div class="chart-ohlc">
+                    TP <span class="up-val">+38.4 pips (+$192.00)</span> · SL <span class="dn-val">-15.0 pips</span>
+                  </div>
+                </div>
+                <canvas id="preview-canvas" width="840" height="300"></canvas>
+              </div>
+
+              <aside class="right-rail" aria-label="Mock Watchlist and AI Copilot">
+                <div class="side-heading">
+                  <span>Watchlist (14 Cols)</span>
+                  <span>Spread</span>
+                </div>
+                <div class="watch-item selected"><span>XAUUSD</span><span class="up-val">2747.85</span></div>
+                <div class="watch-item"><span>EURUSD</span><span class="up-val">1.08425</span></div>
+                <div class="watch-item"><span>US500</span><span class="dn-val">6032.40</span></div>
+                <div class="watch-item"><span>BTCUSD</span><span class="up-val">98420.0</span></div>
+                <div class="ai-note">
+                  <strong>AI Copilot · @LondonORB</strong>
+                  “Order block marked at 2741.20 on 15m. Trailing exit attached at 1.5x ATR; journal metrics updated in rawcharting.db.”
+                </div>
+              </aside>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section aria-label="Key platform metrics">
+        <div class="container stats-grid">
+          <div class="stat-card">
+            <div class="stat-num">10 / 21+</div>
+            <div class="stat-label">Chart styles (incl. Heikin Ashi) &amp; 21 native MT5 timeframes + Seconds/Custom</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-num">0.5x–100x</div>
+            <div class="stat-label">Free candle &amp; bar replay speed with simulated trading &amp; draggable SL/TP</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-num">v5 &amp; v6</div>
+            <div class="stat-label">Pine Script engine running in background Web Workers with zero UI lag</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-num">$0 / mo</div>
+            <div class="stat-label">Everything unlocked locally — bring your own AI API key (or local LLM)</div>
+          </div>
+        </div>
+      </section>
+
+      <section id="features" class="section-alt">
+        <div class="container">
+          <div class="section-head">
+            <h2>Every Pro Tool Built Into One Fast Workspace</h2>
+            <p>
+              Switch between workflow domains below to see what RawCharting gives you out of the box.
+            </p>
+          </div>
+
+          <div class="tab-bar" role="tablist" aria-label="Feature categories">
+            <button type="button" class="feature-tab active" data-tab="charting" role="tab" aria-selected="true">Charting &amp; Pine v5/v6</button>
+            <button type="button" class="feature-tab" data-tab="replay" role="tab" aria-selected="false">Replay &amp; Simulator</button>
+            <button type="button" class="feature-tab" data-tab="mt5" role="tab" aria-selected="false">MT5 Trading</button>
+            <button type="button" class="feature-tab" data-tab="journal" role="tab" aria-selected="false">Trade Journal &amp; TWR</button>
+            <button type="button" class="feature-tab" data-tab="ai" role="tab" aria-selected="false">AI Copilot &amp; Skills</button>
+            <button type="button" class="feature-tab" data-tab="news" role="tab" aria-selected="false">Watchlist, Alerts &amp; News</button>
+          </div>
+
+          <div class="feature-panel active" data-panel="charting">
+            <article class="card">
+              <span class="card-tag">10 STYLES · SECONDS</span>
+              <h3>Complete Timeframe &amp; Style Control</h3>
+              <p>Candles, Hollow Candles, Bars, Line, Markers, Step, Area, Baseline, Columns, and Heikin Ashi across 21 MT5 native frames, Seconds charts (<code>1s</code>, <code>5s</code>, <code>15s</code>...), and custom multiples.</p>
+            </article>
+            <article class="card">
+              <span class="card-tag">PINE v5 / v6 WORKERS</span>
+              <h3>Unlimited Indicators &amp; Custom Pine Scripts</h3>
+              <p>Apply built-in technical studies (Moving Averages, Supertrend, Ichimoku, VPVR, VWAP, RSI, MACD) or write Pine Script v5/v6 code executing off the main thread.</p>
+            </article>
+            <article class="card">
+              <span class="card-tag">1–4 CHART GRID</span>
+              <h3>Synced Layouts &amp; Canvas Drawings</h3>
+              <p>Link or unlink Symbol, Timeframe, Crosshair, and Date Range across up to 4 charts. Draw zones, Fibs, trendlines, rays, channels, and rich floating canvas Note Cards.</p>
+            </article>
+          </div>
+
+          <div class="feature-panel" data-panel="replay">
+            <article class="card">
+              <span class="card-tag">0.5x – 100x REPLAY</span>
+              <h3>Free Candle &amp; Bar Replay</h3>
+              <p>Click any candle to jump back in history, step bar-by-bar, rewind, or stream at up to <code>100x</code> speed with deterministic intrabar ticks on any symbol or timeframe.</p>
+            </article>
+            <article class="card">
+              <span class="card-tag">BROKER ACCURACY</span>
+              <h3>Replay &amp; Live Demo Simulator</h3>
+              <p>Backtest or paper-trade live using real MT5 specs: contract size, tick value, spreads, overnight swaps &amp; 3-day NY17 rollovers, leverage, margin checks, and stop-outs.</p>
+            </article>
+            <article class="card">
+              <span class="card-tag">VISUAL RISK</span>
+              <h3>Draggable Entry, SL &amp; TP Handles</h3>
+              <p>Grab Entry, Stop Loss, and Take Profit lines directly on the chart with live pip &amp; USD readouts, plus built-in simulated trailing stops and partial scale-out targets.</p>
+            </article>
+          </div>
+
+          <div class="feature-panel" data-panel="mt5">
+            <article class="card">
+              <span class="card-tag">MULTI-TERMINAL</span>
+              <h3>Zero-Password Official MT5 IPC</h3>
+              <p>Auto-detects running MT5 terminals (Pepperstone, FTMO, IC Markets, XM, HFM, MetaQuotes Demo) and switches accounts instantly without MQL5 EAs or stored passwords.</p>
+            </article>
+            <article class="card">
+              <span class="card-tag">ORDER DESK</span>
+              <h3>Direct Execution &amp; Drag SL/TP</h3>
+              <p>Submit Market, Limit, Stop, and Stop-Limit orders with confirmation review, one-click breakeven <code>SL/TP</code>, <code>25%/50%/75%</code>/custom partials, and broker server-time History.</p>
+            </article>
+            <article class="card">
+              <span class="card-tag">MANAGED EXITS</span>
+              <h3>Trailing &amp; Multi-Target Exit Rules</h3>
+              <p>Attach a trailing distance in price units plus up to 3 target lot closes, validated against broker <code>trade_stops_level</code> and quantized cleanly to symbol tick sizes.</p>
+            </article>
+          </div>
+
+          <div class="feature-panel" data-panel="journal">
+            <article class="card">
+              <span class="card-tag">SQLITE FTS5 · TWR</span>
+              <h3>Account-Locked Books &amp; MT4 Import</h3>
+              <p>Lock each journal permanently to an MT5 terminal/login to prevent mixed data, import 14-column MT4 HTML statements, and track TWR returns with deposits &amp; withdrawals.</p>
+            </article>
+            <article class="card">
+              <span class="card-tag">PLAYBOOKS · WHAT IF</span>
+              <h3>Analytics, Reviews &amp; What-If Rules</h3>
+              <p>Normalize pips across asset classes, compare date ranges, log Planned vs. Realized R, enforce daily loss goals, and simulate rule tweaks in the What-If engine.</p>
+            </article>
+            <article class="card">
+              <span class="card-tag">1-MIN EXCURSIONS</span>
+              <h3>Native MT5 Trade Replay &amp; MFE/MAE</h3>
+              <p>Replay executed broker trades on native candles (<code>1m</code>–<code>1D</code>) with execution markers, 1-minute MFE/MAE excursions, floating equity curve, and single-book JSON backups.</p>
+            </article>
+          </div>
+
+          <div class="feature-panel" data-panel="ai">
+            <article class="card">
+              <span class="card-tag">BYO PROVIDER</span>
+              <h3>Gemini, OpenAI, Anthropic or Local LLM</h3>
+              <p>Connect official cloud models or local OpenAI-compatible Chat Completions servers (<code>localhost</code> Ollama, LM Studio, vLLM) with independent saved settings per provider.</p>
+            </article>
+            <article class="card">
+              <span class="card-tag">AUTONOMOUS TOOLS</span>
+              <h3>Chart Control &amp; Snapshot Vision</h3>
+              <p>Let the AI inspect canvas snapshots, draw trendlines or zones at exact prices/timestamps, generate &amp; apply Pine Script v5/v6 indicators, drive replay, and manage watchlists.</p>
+            </article>
+            <article class="card">
+              <span class="card-tag">MARKDOWN PLAYBOOKS</span>
+              <h3>Reusable <code>SKILL.md</code> Workflows</h3>
+              <p>Import Markdown playbooks (<code>SKILL.md</code>), toggle active skills per turn, or trigger them inline via <code>@skill-name</code> — plus a separate tool-isolated AI inside the Trade Journal.</p>
+            </article>
+          </div>
+
+          <div class="feature-panel" data-panel="news">
+            <article class="card">
+              <span class="card-tag">14 LIVE COLUMNS</span>
+              <h3>Drag-and-Drop Watchlist</h3>
+              <p>Track Last, Bid, Ask, Spread, High, Low, Open, Prev Close, Change, Change %, Volume, Time, Swap Long &amp; Swap Short with custom sections and color flags.</p>
+            </article>
+            <article class="card">
+              <span class="card-tag">ONCE OR REPEAT</span>
+              <h3>Real-Time Price Alerts</h3>
+              <p>Create Crossing, Crossing Up, Crossing Down, Greater Than, or Less Than alerts across active or background symbols with chart markers and toast/audio notifications.</p>
+            </article>
+            <article class="card">
+              <span class="card-tag">CALENDAR + FEEDS</span>
+              <h3>Market News &amp; Economic Calendar</h3>
+              <p>Read Economies.com, FXStreet, ActionForex, FXEmpire, MarketPulse, plus custom RSS/Atom feeds with one-click Ask AI, alongside a 7-day filterable Economic Calendar.</p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section id="compare">
+        <div class="container">
+          <div class="section-head">
+            <h2>RawCharting vs. Subscription Charting Platforms</h2>
+            <p>Everything stays unlocked locally on your Windows PC without recurring fees.</p>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Capability</th>
+                  <th>RawCharting v1.4.0</th>
+                  <th>Typical Freemium Web Platforms</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Candle &amp; Bar Replay Speed</td>
+                  <td class="check-free">✓ Free (<code>0.5x–100x</code> on all timeframes)</td>
+                  <td class="paid-limit">Locked or limited behind monthly tiers</td>
+                </tr>
+                <tr>
+                  <td>Seconds Timeframes (<code>1s</code>, <code>5s</code>, <code>15s</code>...)</td>
+                  <td class="check-free">✓ Unlocked &amp; built from broker ticks</td>
+                  <td class="paid-limit">Requires top subscription plans</td>
+                </tr>
+                <tr>
+                  <td>Indicators per Chart &amp; Pine Script v5/v6</td>
+                  <td class="check-free">✓ Unlimited + Parallel Web Workers</td>
+                  <td class="paid-limit">Strict cap (2–5 on lower plans)</td>
+                </tr>
+                <tr>
+                  <td>Multi-Chart Synced Grid Layouts</td>
+                  <td class="check-free">✓ Up to 4 synced charts free</td>
+                  <td class="paid-limit">Limited to 1 chart on free plan</td>
+                </tr>
+                <tr>
+                  <td>Direct MetaTrader 5 Live Feed &amp; Execution</td>
+                  <td class="check-free">✓ Built-in Multi-Terminal IPC Bridge</td>
+                  <td class="paid-limit">Separate broker bridge / webhook workarounds</td>
+                </tr>
+                <tr>
+                  <td>SQLite Trade Journal + Analytics + What-If</td>
+                  <td class="check-free">✓ Included (<code>rawcharting.db</code> WAL + FTS5)</td>
+                  <td class="paid-limit">Separate paid journal SaaS</td>
+                </tr>
+                <tr>
+                  <td>AI Chart Copilot &amp; Custom <code>SKILL.md</code></td>
+                  <td class="check-free">✓ Built-in (BYO key or local LLM)</td>
+                  <td class="paid-limit">Extra add-ons or unavailable</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section id="release" class="section-alt">
+        <div class="container">
+          <div class="section-head">
+            <h2>What&rsquo;s New in v1.4.0 &amp; Local Architecture</h2>
+            <p>Built cleanly around user-data isolation so app upgrades never touch your charts or strategies.</p>
+          </div>
+          <div class="release-grid">
+            <div class="card">
+              <h3>Release v1.4.0 Highlights</h3>
+              <ul class="release-list">
+                <li><strong>Unified <code>rawcharting.db</code>:</strong> Standardized SQLite WAL + FTS5 storage with automatic daily rolling backups (keeps latest 3 copies).</li>
+                <li><strong>Multi-Profile Browser Isolation:</strong> Unique profile <code>namespace</code> scoping across browser stores (<code>localStorage</code> / <code>sessionStorage</code>) prevents collisions between <code>RAWCHARTING_DATA_DIR</code> profiles.</li>
+                <li><strong>MT5 Account &amp; Clock Hardening:</strong> Same-terminal account switches clear symbol/rate/poll/SLTP caches cleanly; order expirations &amp; open times follow <code>server_offset_ms</code>; cleared stops overwrite stale DB cache.</li>
+                <li><strong>Trading &amp; Simulator Precision:</strong> Enforces <code>trade_stops_level</code>, Decimal trailing quantization, NY17 DST Sunday rollovers, spread/gap pending-exit cleanup, and journal endpoint validation.</li>
+              </ul>
+            </div>
+            <div class="card">
+              <h3>Where Your Data Lives</h3>
+              <ul class="release-list">
+                <li><strong>Profile Directory:</strong> <code>%LOCALAPPDATA%\RawCharting\profile</code> stores your SQLite DB, drawings, notes, screenshots, Pine indicators, <code>SKILL.md</code> files, and <code>config.json</code>.</li>
+                <li><strong>Custom Profiles:</strong> Set <code>RAWCHARTING_DATA_DIR</code> to any absolute folder before running setup/launch to isolate multiple trading workspaces cleanly.</li>
+                <li><strong>Auto-Updater Ready:</strong> Checks GitHub Releases once on startup and stages updates cleanly without overwriting user profile data.</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="install">
+        <div class="container">
+          <div class="section-head">
+            <h2>Get Started in Minutes (Windows 64-bit)</h2>
+            <p>Choose the prebuilt Release ZIP for zero manual setup, or run directly from Git source.</p>
+          </div>
+          <div class="install-card">
+            <div class="install-tabs" role="tablist" aria-label="Installation modes">
+              <button type="button" class="feature-tab active" data-install="zip" role="tab" aria-selected="true">Release ZIP (Recommended)</button>
+              <button type="button" class="feature-tab" data-install="source" role="tab" aria-selected="false">Run from Source (Developers)</button>
+            </div>
+
+            <div class="install-pane active" data-install-pane="zip">
+              <ol class="step-list">
+                <li class="step-item">
+                  <span class="step-num">1</span>
+                  <div>
+                    <strong>Download &amp; Extract:</strong> Grab <code>RawCharting-v*-win64.zip</code> from <a href="https://github.com/iSteal-it/RawCharting/releases/latest" target="_blank" rel="noopener noreferrer" style="color:var(--accent);text-decoration:underline;">GitHub Releases</a> and unzip it anywhere on Windows 10/11 (64-bit).
+                  </div>
+                </li>
+                <li class="step-item">
+                  <span class="step-num">2</span>
+                  <div>
+                    <strong>Double-Click <code>setup.bat</code> Once:</strong> Automatically installs 64-bit Python 3.13.3 (if missing), builds <code>backend\.venv</code>, uses the prebuilt <code>frontend\dist</code> bundle (Node.js not required), and verifies <code>rawcharting.db</code>.
+                  </div>
+                </li>
+                <li class="step-item">
+                  <span class="step-num">3</span>
+                  <div>
+                    <strong>Open MetaTrader 5 &amp; Launch:</strong> Log into your broker or demo MT5 account, then double-click <code>Launch_Chart.bat</code> to start charting immediately. Stop cleanly anytime with <code>stopchart.bat</code>.
+                  </div>
+                </li>
+              </ol>
+            </div>
+
+            <div class="install-pane" data-install-pane="source">
+              <ol class="step-list">
+                <li class="step-item">
+                  <span class="step-num">1</span>
+                  <div>
+                    <strong>Prerequisites:</strong> Install <a href="https://nodejs.org/" target="_blank" rel="noopener noreferrer" style="color:var(--accent);text-decoration:underline;">Node.js LTS</a> (64-bit Python 3.10+ will be auto-installed if absent) and keep MT5 logged in.
+                  </div>
+                </li>
+                <li class="step-item">
+                  <span class="step-num">2</span>
+                  <div>
+                    <strong>Clone &amp; Run Setup:</strong> Clone the repository and execute <code>setup.bat</code> to install Python &amp; npm packages, compile <code>frontend/dist</code>, and initialize your SQLite profile.
+                  </div>
+                </li>
+              </ol>
+              <pre class="code-box"><code>git clone https://github.com/iSteal-it/RawCharting.git
+cd RawCharting
+setup.bat --no-pause
+Launch_Chart.bat</code></pre>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="faq" class="section-alt">
+        <div class="container">
+          <div class="section-head">
+            <h2>Frequently Asked Questions</h2>
+            <p>Quick answers on pricing, MT5 safety, replay, and local data privacy.</p>
+          </div>
+          <div class="faq-list">
+            <details class="faq-item" open>
+              <summary>Is RawCharting really 100% free with no account tiers?</summary>
+              <p>Yes. Every tool runs locally on your Windows PC — unlimited indicators, Pine Script v5/v6 scripts, Seconds timeframes, 4-chart synced layouts, bar replay, price alerts, and the SQLite Trade Journal are unlocked by default.</p>
+            </details>
+            <details class="faq-item">
+              <summary>Do I need to enter my broker password or install an MQL5 EA?</summary>
+              <p>No. RawCharting talks directly to your already-open MetaTrader 5 desktop terminal through MetaQuotes&rsquo; official local Python <code>MetaTrader5</code> IPC bridge on the same Windows session.</p>
+            </details>
+            <details class="faq-item">
+              <summary>How does AI Chart Analysis work without subscriptions?</summary>
+              <p>You connect your own provider inside AI Settings (Google Gemini, OpenAI, Anthropic, or a free local OpenAI-compatible server like Ollama/LM Studio). Your keys stay in your local profile directory on your own machine.</p>
+            </details>
+            <details class="faq-item">
+              <summary>Will updating RawCharting erase my drawings, custom indicators, skills, or journal?</summary>
+              <p>No. User data lives outside the installation directory in <code>%LOCALAPPDATA%\RawCharting\profile</code> alongside automatic daily backups of <code>database/rawcharting.db</code>, so release updates keep your profile untouched.</p>
+            </details>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <div class="container footer-row">
+        <div>
+          <strong>RawCharting v1.4.0</strong> — Free Lightweight TradingView Alternative for MetaTrader 5.
+        </div>
+        <div class="footer-links">
+          <a href="https://github.com/iSteal-it/RawCharting" target="_blank" rel="noopener noreferrer">Repository</a>
+          <a href="https://github.com/iSteal-it/RawCharting/releases/latest" target="_blank" rel="noopener noreferrer">Releases</a>
+          <a href="https://github.com/iSteal-it/RawCharting/blob/main/README.md" target="_blank" rel="noopener noreferrer">Documentation</a>
+        </div>
+      </div>
+    </footer>
+
+    <script>
+      (function () {
+        const html = document.documentElement;
+        const themeBtn = document.getElementById("theme-toggle");
+
+        function syncThemeButton() {
+          const isDark = html.classList.contains("dark");
+          themeBtn.textContent = isDark ? "☀" : "☾";
+        }
+
+        themeBtn.addEventListener("click", () => {
+          html.classList.toggle("dark");
+          syncThemeButton();
+          drawPreview();
+        });
+        syncThemeButton();
+
+        // Feature tabs
+        document.querySelectorAll("[data-tab]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const target = btn.getAttribute("data-tab");
+            document.querySelectorAll("[data-tab]").forEach((b) => {
+              const active = b === btn;
+              b.classList.toggle("active", active);
+              b.setAttribute("aria-selected", active ? "true" : "false");
+            });
+            document.querySelectorAll("[data-panel]").forEach((p) => {
+              p.classList.toggle("active", p.getAttribute("data-panel") === target);
+            });
+          });
+        });
+
+        // Install tabs
+        document.querySelectorAll("[data-install]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const target = btn.getAttribute("data-install");
+            document.querySelectorAll("[data-install]").forEach((b) => {
+              const active = b === btn;
+              b.classList.toggle("active", active);
+              b.setAttribute("aria-selected", active ? "true" : "false");
+            });
+            document.querySelectorAll("[data-install-pane]").forEach((p) => {
+              p.classList.toggle("active", p.getAttribute("data-install-pane") === target);
+            });
+          });
+        });
+
+        // Interactive Canvas Preview
+        const canvas = document.getElementById("preview-canvas");
+        const ctx = canvas.getContext("2d");
+        const hudText = document.getElementById("chart-hud-text");
+        const presets = {
+          XAUUSD: { tf: "15m", base: 2736, step: 1.4, label: "Pine EMA(20) + Replay Sim Active" },
+          EURUSD: { tf: "1h", base: 1.0812, step: 0.0005, label: "Multi-Terminal Bridge · Synced Grid" },
+          BTCUSD: { tf: "5s", base: 98150, step: 42, label: "Seconds Timeframe Tick Resampler" },
+        };
+        let activeSym = "XAUUSD";
+        let replayOffset = 0;
+        let replayTimer = null;
+
+        function generateBars(sym, offset) {
+          const cfg = presets[sym];
+          const bars = [];
+          let price = cfg.base;
+          for (let i = 0; i < 42; i++) {
+            const wave = Math.sin((i + offset) * 0.42) * cfg.step * 2.1 + Math.cos((i + offset) * 0.19) * cfg.step * 1.4;
+            const open = price;
+            const close = open + wave;
+            const high = Math.max(open, close) + cfg.step * (0.6 + ((i + offset) % 3) * 0.35);
+            const low = Math.min(open, close) - cfg.step * (0.5 + ((i + offset + 1) % 3) * 0.3);
+            bars.push({ open, close, high, low });
+            price = close;
+          }
+          return bars;
+        }
+
+        function drawPreview() {
+          const styles = getComputedStyle(html);
+          const bg = styles.getPropertyValue("--bg-root").trim();
+          const border = styles.getPropertyValue("--border").trim();
+          const green = styles.getPropertyValue("--green").trim();
+          const red = styles.getPropertyValue("--red").trim();
+          const accent = styles.getPropertyValue("--accent").trim();
+          const muted = styles.getPropertyValue("--text-secondary").trim();
+
+          const w = canvas.width;
+          const h = canvas.height;
+          ctx.clearRect(0, 0, w, h);
+          ctx.fillStyle = bg;
+          ctx.fillRect(0, 0, w, h);
+
+          // Subtle chart grid
+          ctx.strokeStyle = border;
+          ctx.lineWidth = 1;
+          for (let y = 40; y < h; y += 52) {
+            ctx.beginPath();
+            ctx.moveTo(0, y + 0.5);
+            ctx.lineTo(w, y + 0.5);
+            ctx.stroke();
+          }
+          for (let x = 70; x < w; x += 110) {
+            ctx.beginPath();
+            ctx.moveTo(x + 0.5, 0);
+            ctx.lineTo(x + 0.5, h);
+            ctx.stroke();
+          }
+
+          const bars = generateBars(activeSym, replayOffset);
+          let minP = Infinity;
+          let maxP = -Infinity;
+          for (const b of bars) {
+            if (b.low < minP) minP = b.low;
+            if (b.high > maxP) maxP = b.high;
+          }
+          const pad = (maxP - minP) * 0.18 || 1;
+          minP -= pad;
+          maxP += pad;
+          const yFor = (p) => h - 22 - ((p - minP) / (maxP - minP)) * (h - 44);
+
+          // Supply/Demand Zone highlight
+          const zoneTop = yFor(minP + (maxP - minP) * 0.46);
+          const zoneBottom = yFor(minP + (maxP - minP) * 0.31);
+          ctx.fillStyle = "rgba(59, 130, 246, 0.10)";
+          ctx.fillRect(260, zoneTop, w - 280, Math.max(12, zoneBottom - zoneTop));
+
+          // Candles
+          const stepX = (w - 50) / bars.length;
+          bars.forEach((b, i) => {
+            const cx = 24 + i * stepX + stepX * 0.5;
+            const up = b.close >= b.open;
+            const col = up ? green : red;
+            ctx.strokeStyle = col;
+            ctx.fillStyle = col;
+            ctx.lineWidth = 1.6;
+            ctx.beginPath();
+            ctx.moveTo(cx, yFor(b.high));
+            ctx.lineTo(cx, yFor(b.low));
+            ctx.stroke();
+            const yO = yFor(b.open);
+            const yC = yFor(b.close);
+            const top = Math.min(yO, yC);
+            const bodyH = Math.max(2.5, Math.abs(yC - yO));
+            ctx.fillRect(cx - stepX * 0.28, top, stepX * 0.56, bodyH);
+          });
+
+          // Smooth EMA curve
+          ctx.strokeStyle = accent;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          let ema = bars[0].close;
+          bars.forEach((b, i) => {
+            ema = ema * 0.8 + b.close * 0.2;
+            const cx = 24 + i * stepX + stepX * 0.5;
+            const ey = yFor(ema);
+            if (i === 0) ctx.moveTo(cx, ey);
+            else ctx.lineTo(cx, ey);
+          });
+          ctx.stroke();
+
+          // Entry & TP/SL visual levels
+          const tpY = yFor(maxP - pad * 0.45);
+          const slY = yFor(minP + pad * 0.55);
+          ctx.setLineDash([5, 4]);
+          ctx.strokeStyle = green;
+          ctx.beginPath();
+          ctx.moveTo(20, tpY);
+          ctx.lineTo(w - 16, tpY);
+          ctx.stroke();
+          ctx.strokeStyle = red;
+          ctx.beginPath();
+          ctx.moveTo(20, slY);
+          ctx.lineTo(w - 16, slY);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          ctx.fillStyle = muted;
+          ctx.font = "11px monospace";
+          const last = bars[bars.length - 1];
+          const dec = activeSym === "EURUSD" ? 5 : activeSym === "BTCUSD" ? 1 : 2;
+          const upClass = last.close >= last.open ? "up-val" : "dn-val";
+          hudText.innerHTML =
+            "<strong>" + activeSym + "</strong> · " + presets[activeSym].tf +
+            " · O " + last.open.toFixed(dec) +
+            " H " + last.high.toFixed(dec) +
+            " L " + last.low.toFixed(dec) +
+            ' C <span class="' + upClass + '">' + last.close.toFixed(dec) + "</span> · " +
+            presets[activeSym].label;
+        }
+
+        document.querySelectorAll("[data-sym]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            activeSym = btn.getAttribute("data-sym");
+            document.querySelectorAll("[data-sym]").forEach((b) => b.classList.toggle("active", b === btn));
+            drawPreview();
+          });
+        });
+
+        const replayBtn = document.getElementById("replay-step-btn");
+        replayBtn.addEventListener("click", () => {
+          if (replayTimer) {
+            clearInterval(replayTimer);
+            replayTimer = null;
+            replayBtn.classList.remove("active");
+            replayBtn.textContent = "▶ Bar Replay (10x)";
+            return;
+          }
+          replayBtn.classList.add("active");
+          replayBtn.textContent = "⏸ Pause Replay";
+          replayTimer = setInterval(() => {
+            replayOffset += 1;
+            drawPreview();
+          }, 220);
+        });
+
+        drawPreview();
+      })();
+    </script>
+  </body>
+</html>

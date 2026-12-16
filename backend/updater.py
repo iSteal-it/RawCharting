@@ -132,8 +132,8 @@ def _safe_github_get(
         if resp.status_code in (301, 302, 303, 307, 308):
             location = resp.headers.get("location")
             resp.close()
-            if not location:
-                resp.raise_for_status()
+            if not location or not location.strip():
+                raise ValueError("GitHub redirect response missing Location header.")
             cur = urljoin(cur, location.strip())
             continue
         return resp
@@ -276,19 +276,17 @@ def apply_pending_update(root_dir: Path = ROOT_DIR) -> dict[str, Any] | None:
     prev_reqs_hash = _file_sha256(root_dir / "backend" / "requirements.txt")
     prev_lock_hash = _file_sha256(root_dir / "frontend" / "package-lock.json")
 
-    # Clean code subdirectories where file renames can leave stale files, preserving .venv / node_modules.
-    if (PENDING_DIR / "backend").is_dir():
-        backend_dst = root_dir / "backend"
-        backend_dst.mkdir(parents=True, exist_ok=True)
-        for existing in list(backend_dst.glob("*.py")):
-            existing.unlink(missing_ok=True)
-
+    has_prebuilt_dist = (PENDING_DIR / "frontend" / "dist" / "index.html").is_file()
     if (PENDING_DIR / "frontend" / "src").is_dir():
         _sync_clean_subdir(PENDING_DIR / "frontend" / "src", root_dir / "frontend" / "src")
 
-    has_prebuilt_dist = (PENDING_DIR / "frontend" / "dist" / "index.html").is_file()
     if has_prebuilt_dist:
         _sync_clean_subdir(PENDING_DIR / "frontend" / "dist", root_dir / "frontend" / "dist")
+    elif (root_dir / "frontend" / "node_modules").is_dir():
+        # Clear stale prebuilt dist when source changed so static mode cannot serve mismatched assets before rebuild.
+        stale_dist = root_dir / "frontend" / "dist"
+        if stale_dist.exists():
+            shutil.rmtree(stale_dist, ignore_errors=True)
 
     for src_path in PENDING_DIR.rglob("*"):
         if not src_path.is_file():
@@ -317,6 +315,15 @@ def apply_pending_update(root_dir: Path = ROOT_DIR) -> dict[str, Any] | None:
                 logger.warning("Skipped locked batch file during update: %s", dst_path)
             else:
                 raise
+
+    # Remove obsolete top-level backend/*.py files only after updated files have copied cleanly.
+    pending_backend = PENDING_DIR / "backend"
+    if pending_backend.is_dir():
+        new_py_names = {p.name.lower() for p in pending_backend.glob("*.py")}
+        backend_dst = root_dir / "backend"
+        for existing in list(backend_dst.glob("*.py")):
+            if existing.name.lower() not in new_py_names:
+                existing.unlink(missing_ok=True)
 
     new_reqs_hash = _file_sha256(root_dir / "backend" / "requirements.txt")
     new_lock_hash = _file_sha256(root_dir / "frontend" / "package-lock.json")
@@ -603,7 +610,7 @@ class UpdateManager:
                 raise ValueError("Downloaded archive is missing RawCharting backend files.")
 
             if PENDING_DIR.exists():
-                shutil.rmtree(PENDING_DIR, ignore_errors=True)
+                shutil.rmtree(PENDING_DIR, ignore_errors=False)
             shutil.move(str(extracted_root), str(PENDING_DIR))
             shutil.rmtree(STAGING_DIR, ignore_errors=True)
             DOWNLOAD_ZIP_PATH.unlink(missing_ok=True)
@@ -636,10 +643,27 @@ class UpdateManager:
                 error=f"Download failed: {exc}",
             )
 
+    async def stop(self) -> None:
+        task = self._task
+        self._task = None
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
     async def retry_download(self) -> dict[str, Any]:
         with self._lock:
             avail = self._state.get("update_available")
             status = self._state.get("status")
-        if avail and status == "error":
-            await self.check_and_download_once()
+            running = self._task is not None and not self._task.done()
+        if avail and status == "error" and not running:
+            self._update_state(
+                status="checking",
+                download_progress=0,
+                clickable=True,
+                error=None,
+            )
+            self._task = asyncio.create_task(self.check_and_download_once())
         return self.get_status()

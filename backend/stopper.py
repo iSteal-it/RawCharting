@@ -12,7 +12,25 @@ ROOT = ROOT_DIR
 PID_FILE = RUNTIME_DIR / ".running_pids.json"
 RESTART_FLAG_FILE = RUNTIME_DIR / "updates" / ".restart_requested"
 _cfg = load_config(initialize=False)
-PORTS = {int(_cfg.get("backend_port") or 8765), int(_cfg.get("frontend_port") or 5173), 8765, 5173}
+PORTS = {int(_cfg.get("backend_port") or 8765), int(_cfg.get("frontend_port") or 5173)}
+
+
+def _is_rawcharting_pid(pid: int) -> bool:
+    """Verify a PID from .running_pids.json still belongs to a RawCharting runtime process before killing."""
+    if not pid or pid == os.getpid():
+        return False
+    try:
+        proc = psutil.Process(pid)
+        cmdline = " ".join(proc.cmdline() or []).lower()
+        exe_name = os.path.basename(proc.exe() or "").lower()
+    except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+        return False
+    markers = ("launcher.py", "uvicorn", "main:app", "vite", "rawcharting", "pepperstonechart")
+    if any(m in cmdline for m in markers):
+        return True
+    if exe_name in {"python.exe", "pythonw.exe", "node.exe"} and str(ROOT).lower() in cmdline:
+        return True
+    return False
 
 
 def kill_pid_tree(pid: int) -> bool:
@@ -41,7 +59,7 @@ def main() -> int:
             data = {}
         for key in ("frontend_pid", "backend_pid", "launcher_pid"):
             pid = data.get(key)
-            if isinstance(pid, int) and pid not in killed_pids:
+            if isinstance(pid, int) and pid not in killed_pids and _is_rawcharting_pid(pid):
                 if kill_pid_tree(pid):
                     killed_pids.add(pid)
                     stopped_any = True
@@ -50,18 +68,23 @@ def main() -> int:
         except Exception:
             pass
 
-    # Fallback: stop any remaining processes listening on 8765 / 5173 or running launcher.py
+    # Fallback: stop any remaining processes listening on RawCharting ports or running launcher.py
     root_name = ROOT.name.lower()
     root_path = str(ROOT).lower()
-    for proc in psutil.process_iter(["pid", "cmdline", "exe"]):
+    backend_path = str(ROOT / "backend").lower()
+    for proc in psutil.process_iter(["pid", "cmdline", "exe", "cwd"]):
         try:
             pid = proc.info["pid"]
             if pid in killed_pids or pid == os.getpid():
                 continue
             cmdline = " ".join(proc.info.get("cmdline") or []).lower()
             exe = (proc.info.get("exe") or "").lower()
+            cwd = (proc.info.get("cwd") or "").lower()
             is_launcher = "launcher.py" in cmdline and (
-                root_path in cmdline or root_name in cmdline or root_path in exe
+                root_path in cmdline
+                or root_name in cmdline
+                or root_path in exe
+                or cwd in {root_path, backend_path}
             )
             is_app_port = False
             for conn in proc.net_connections(kind="inet"):

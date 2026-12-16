@@ -77,10 +77,17 @@ export function initTradingDesk(deps: {
   let brokerVisible = false;
   let pending = false, reading = false, snapshotFailed = false;
   let timer: number | undefined;
+  const clearTimer = () => {
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      timer = undefined;
+    }
+  };
 
   const controls=brokerControls({
     digits:deps.digits, refreshLayout:deps.refreshLayout, lookupRate:deps.demo.lookupRate, warn:deps.warn,
     manage:()=>{if (!pending && brokerVisible) panel.hidden ? openPanel(false) : hide();},
+    canReview:()=>!pending && !deps.blocked() && Boolean(target && !target.paper && brokerVisible && snapshot),
     review:async (ticket,symbol)=>{
       if (!target || target.paper || !brokerVisible || !snapshot) return;
       return review(ticket,symbol);
@@ -151,7 +158,13 @@ export function initTradingDesk(deps: {
   function fillPending() {
     if (!kind.value.includes('_') || !snapshot) return;
     if (!edited.has('volume') && snapshot.minimum > 0) input('volume').value = String(snapshot.minimum);
-    const manualPrice = (key: string) => edited.has(key) ? input(key).valueAsNumber : undefined;
+    const manualPrice = (key: string) => {
+      if (!edited.has(key)) return undefined;
+      const field = input(key);
+      if (!field.value.trim()) return undefined;
+      const val = field.valueAsNumber;
+      return Number.isFinite(val) && val > 0 ? val : undefined;
+    };
     const prices = pendingPrices(kind.value, draftQuote ?? snapshot, manualPrice('price'), manualPrice('limit'));
     if (!prices) return;
     draftQuote ??= snapshot;
@@ -315,7 +328,7 @@ export function initTradingDesk(deps: {
   async function load(background = false) {
     if (!target || (!target.paper && !brokerVisible && !deps.watchlistOpen()) || (panel.hidden && (!background || deps.blocked()))) return;
     const id = ++sequence;
-    window.clearTimeout(timer);
+    clearTimer();
     reading = true;
     if (!background) {
       result('Loading…');
@@ -426,7 +439,7 @@ export function initTradingDesk(deps: {
     const request=orderSymbol ? {...context,symbol:orderSymbol} : context;
     const oneClick=controls.oneClick();
     const id = ++sequence;
-    window.clearTimeout(timer);
+    clearTimer();
     pending = true;
     btn('review').disabled = true;
     result('Checking with MT5…', false, !ticket.ticket);

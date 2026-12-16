@@ -31,7 +31,17 @@ export function createJournalReport(store:JournalStore,tools:ReturnType<typeof i
     if(cached?.rows===rows && cached.ops===ops && cached.key===key)return cached.report;
     const entries=filterEntriesForAccountAndRange(rows,accountKey,config);
     const scoped=filtered?tools.scope(entries):entries;
+    const summary=filtered ? undefined : store.getDashboardSummary?.();
+    let start=config?.start_date_ms ?? null;
+    if(start!==null && config?.start_entry_id && config.start_entry_time_ms!=null)
+      start=Math.max(start,config.start_entry_time_ms);
+    const end=start!==null && config?.end_mode==='custom' ? config.end_date_ms ?? null : null;
+    // A start ticket can exclude some trades sharing its millisecond. SQL
+    // includes every tie, so only use its totals when all ties survived.
+    const matches=summary && summary.account===accountKey && summary.start===start &&
+      summary.end===end && summary.totalEntries===scoped.length;
     const analytics=computeJournalAnalytics(scoped,{
+      summary:matches ? summary : undefined,
       pipGroup,timeZone,currentBalance:filtered?null:balance,
       startingBalance:filtered?null:computeAccountStartingBalance({
         currentBalance:balance,allEntries:rows,allBalanceOps:ops,accountKey,accountConfig:config,

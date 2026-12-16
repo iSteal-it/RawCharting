@@ -259,14 +259,20 @@ def _parse_datetime_utc(raw: str | None) -> tuple[float | None, bool]:
     m_eco = re.fullmatch(r"(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})(?::(\d{2}))?\s*(?:UTC|GMT|Z)?", text, flags=re.I)
     if m_eco:
         sec = m_eco.group(3) or "00"
-        dt = datetime.strptime(f"{m_eco.group(1)} {m_eco.group(2)}:{sec}", "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
-        return dt.timestamp(), False
+        try:
+            dt = datetime.strptime(f"{m_eco.group(1)} {m_eco.group(2)}:{sec}", "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+            return dt.timestamp(), False
+        except ValueError:
+            return None, False
 
     m_date = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", text)
     if m_date:
         y, mo, d = int(m_date.group(1)), int(m_date.group(2)), int(m_date.group(3))
-        dt = datetime(y, mo, d, 6, 0, 0, tzinfo=timezone.utc)
-        return dt.timestamp(), True
+        try:
+            dt = datetime(y, mo, d, 6, 0, 0, tzinfo=timezone.utc)
+            return dt.timestamp(), True
+        except ValueError:
+            return None, False
 
     try:
         dt = parsedate_to_datetime(text)
@@ -363,8 +369,8 @@ def _safe_requests_get(
         if resp.status_code in (301, 302, 303, 307, 308):
             location = resp.headers.get("location")
             resp.close()
-            if not location:
-                resp.raise_for_status()
+            if not location or not location.strip():
+                raise ValueError("HTTP redirect response missing Location header")
             current_url = _validate_public_http_url(urljoin(current_url, location.strip()))
             continue
         return resp
@@ -1169,9 +1175,12 @@ def _parse_fxstreet_rss(category: str, xml_text: str) -> list[dict[str, Any]]:
         if pub_ts is None:
             m_url_ts = re.search(r"-(\d{12})(?:$|[?#])", link)
             if m_url_ts:
-                dt = datetime.strptime(m_url_ts.group(1), "%Y%m%d%H%M").replace(tzinfo=timezone.utc)
-                pub_ts = dt.timestamp()
-                date_only = False
+                try:
+                    dt = datetime.strptime(m_url_ts.group(1), "%Y%m%d%H%M").replace(tzinfo=timezone.utc)
+                    pub_ts = dt.timestamp()
+                    date_only = False
+                except ValueError:
+                    pass
 
         cat = "analysis" if ("/analysis/" in link.lower() or category == "analysis") else "news"
         final_summary = fxs_summary or summary
@@ -1344,6 +1353,12 @@ def _parse_generic_rss_or_atom(source: dict[str, Any], xml_text: str) -> list[di
                 link = href or text_val
             elif tag in {"pubdate", "published", "updated", "date"} and not date_raw:
                 date_raw = text_val
+            elif tag in {"enclosure", "thumbnail"} or (tag == "content" and child.attrib.get("url")):
+                media_url = str(child.attrib.get("url") or "").strip()
+                media_type = str(child.attrib.get("type") or "").lower()
+                if media_url and (not media_type or media_type.startswith("image/")) and re.match(r"^https?://", media_url, flags=re.I):
+                    if not thumb_url:
+                        thumb_url = media_url
             elif tag in {"description", "summary", "encoded", "content"}:
                 if not summary:
                     summary = _strip_html_text(text_val, max_len=360)
@@ -1354,12 +1369,6 @@ def _parse_generic_rss_or_atom(source: dict[str, Any], xml_text: str) -> list[di
                             thumb_url = img_u
                         if "chart" in img_u.lower() or "tradingview" in img_u.lower() or source_cat == "analysis":
                             charts.append({"url": img_u, "caption": title})
-            elif tag in {"enclosure", "thumbnail", "content"}:
-                media_url = str(child.attrib.get("url") or "").strip()
-                media_type = str(child.attrib.get("type") or "").lower()
-                if media_url and (not media_type or media_type.startswith("image/")) and re.match(r"^https?://", media_url, flags=re.I):
-                    if not thumb_url:
-                        thumb_url = media_url
             elif tag == "category":
                 cat_txt = _strip_html_text(text_val or str(child.attrib.get("term") or ""), max_len=40)
                 if cat_txt and len(categories) < 3:
@@ -2291,8 +2300,8 @@ def _extract_generic_article_detail_sync(url: str, fallback_item: dict[str, Any]
         return cached
 
     base = dict(fallback_item or {})
-    low_url = url.lower()
-    if "economies.com" in low_url:
+    host = (urlparse(url).hostname or "").strip().lower()
+    if host == "economies.com" or host.endswith(".economies.com"):
         charts = list(base.get("charts") or [])
         thumb = str(base.get("thumbnail_url") or "")
         detail = {
@@ -2311,13 +2320,13 @@ def _extract_generic_article_detail_sync(url: str, fallback_item: dict[str, Any]
         }
         return detail
 
-    if "fxstreet.com" in low_url:
+    if host == "fxstreet.com" or host.endswith(".fxstreet.com"):
         return _extract_fxstreet_article_detail_sync(url, fallback_item=base)
-    if "actionforex.com" in low_url:
+    if host == "actionforex.com" or host.endswith(".actionforex.com"):
         return _extract_actionforex_article_detail_sync(url, fallback_item=base)
-    if "marketpulse.com" in low_url:
+    if host == "marketpulse.com" or host.endswith(".marketpulse.com"):
         return _extract_marketpulse_article_detail_sync(url, fallback_item=base)
-    if "fxempire.com" in low_url:
+    if host == "fxempire.com" or host.endswith(".fxempire.com"):
         return _extract_fxempire_article_detail_sync(url, fallback_item=base)
 
     # Custom source article detail

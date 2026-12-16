@@ -1,3 +1,4 @@
+import { profileKey } from './profileStorage';
 import type { OHLCV } from '@luxalgo/vela';
 import {
   computeBrokerSwapPerLotNightUsd,
@@ -114,8 +115,8 @@ interface PersistedReplaySimState {
   closedTrades: ReplayClosedTrade[];
 }
 
-export const REPLAY_SIM_STORAGE_KEY = 'rawcharting_replay_sim_v1';
-export const LIVE_DEMO_SIM_STORAGE_KEY = 'rawcharting_live_demo_sim_v1';
+export const REPLAY_SIM_STORAGE_KEY = profileKey('rawcharting_replay_sim_v1');
+export const LIVE_DEMO_SIM_STORAGE_KEY = profileKey('rawcharting_live_demo_sim_v1');
 
 export const DEFAULT_SIM_CONFIG: ReplaySimConfig = {
   initialBalance: 1000,
@@ -574,6 +575,7 @@ export class ReplayAccountSimulator {
     askOverride?: number | null;
     marketTime: number;
     openedOnBarTime?: number;
+    allowStopBreach?: boolean;
     lookupRate: QuoteRateLookup;
   }): { ok: true; position: ReplayPosition } | { ok: false; error: string } {
     const cleanLots = roundCents(params.lots);
@@ -594,9 +596,11 @@ export class ReplayAccountSimulator {
         ? roundToDigits(params.tp, spec.digits)
         : null;
 
-    const validStops = validateStopLevels({ side: params.side, bid, ask, sl, tp });
-    if (!validStops.ok) {
-      return { ok: false, error: validStops.message };
+    if (!params.allowStopBreach) {
+      const validStops = validateStopLevels({ side: params.side, bid, ask, sl, tp });
+      if (!validStops.ok) {
+        return { ok: false, error: validStops.message };
+      }
     }
 
     const entryPrice = params.side === 'BUY' ? ask : bid;
@@ -708,6 +712,7 @@ export class ReplayAccountSimulator {
 
     pos.sl = nextSl;
     pos.tp = nextTp;
+    if (bid > 0) pos.lastEvaluatedBid = bid;
     this.notify({
       kind: 'modified',
       position: { ...pos },
@@ -853,8 +858,26 @@ export class ReplayAccountSimulator {
         if(o.kind.endsWith('LIMIT') && (mark-o.price)*sign>0) continue;
         this.pending=this.pending.filter(x=>x!==o);
         const fill=this.placeMarketOrder({side:buy?'BUY':'SELL', lots:o.lots, sl:o.sl,tp:o.tp,
-          symbol:o.symbol,digits:spec.digits,bid,askOverride:ask,marketTime:bar.time,lookupRate:params.lookupRate});
-        if(!fill.ok) this.notify({kind:'modified',message:'Pending order rejected · '+fill.error});
+          symbol:o.symbol,digits:spec.digits,bid,askOverride:ask,marketTime:bar.time,
+          allowStopBreach:true,lookupRate:params.lookupRate});
+        if(!fill.ok) {
+          this.notify({kind:'modified',message:'Pending order rejected · '+fill.error});
+        } else {
+          const p = fill.position;
+          const exitQuote = buy ? bid : ask;
+          const hitSl = p.sl !== null && (buy ? exitQuote <= p.sl : exitQuote >= p.sl);
+          const hitTp = p.tp !== null && (buy ? exitQuote >= p.tp : exitQuote <= p.tp);
+          if (hitSl || hitTp) {
+            this.closePosition(p.id, {
+              reason: hitSl ? 'SL' : 'TP',
+              exitPrice: exitQuote,
+              closeTime: bar.time,
+              currentBid: bid,
+              askOverride: ask,
+              lookupRate: params.lookupRate,
+            });
+          }
+        }
       }
       for(const p of [...this.openPositions]) {
         if(!p.plan || p.cleanSymbol!==cleanSym) continue;
@@ -863,6 +886,9 @@ export class ReplayAccountSimulator {
         while(targets.length && (mark-targets[0][0])*sign>=0) {
           const [,lots]=targets.shift()!;
           this.closePosition(p.id,{lots,reason:'TP',currentBid:bid,askOverride:ask,closeTime:bar.time,lookupRate:params.lookupRate});
+        }
+        if (p.plan && p.plan.targets.length === 0 && !p.plan.trail) {
+          p.plan = undefined;
         }
       }
     }
@@ -875,7 +901,7 @@ export class ReplayAccountSimulator {
     const matching = this.openPositions.filter((p) => p.cleanSymbol === cleanSym);
 
     for (const pos of matching) {
-      if ((params.skipOlderThanOpen || params.isLiveStream) && bar.time < pos.openedOnBarTime) {
+      if (bar.time < pos.openedOnBarTime) {
         continue;
       }
       const spec = resolveInstrumentSpec(pos.symbol, params.digits ?? pos.digits);

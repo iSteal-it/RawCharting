@@ -1,3 +1,4 @@
+import { profileKey } from './profileStorage';
 import type { initReviewTools } from './journalTools';
 import { reviewLabels } from './journalReview';
 import { insightGroups, insightLabels } from './journalInsightCards';
@@ -12,14 +13,14 @@ const sections: Record<string, string> = {
 };
 
 export function dashboardPreferences(compact: boolean, journalId: string) {
-  const key = 'rawcharting.journal.dashboard.v1.' + (compact ? 'panel.' : 'page.') + journalId;
+  const key = profileKey('rawcharting.journal.dashboard.v1.' + (compact ? 'panel.' : 'page.') + journalId);
   // Existing layouts only list hidden cards. New cards require an explicit opt-in.
   const optional = Object.keys({...insightLabels,...reviewLabels}).map(id => 'stat.' + id);
   const hidden = new Set<string>(optional);
   try {
     const saved = localStorage.getItem(key);
     if (saved === null) {
-      if (localStorage.getItem('rawcharting.journal.pipGraph.v1.' + journalId) === 'off') hidden.add('curve');
+      if (localStorage.getItem(profileKey('rawcharting.journal.pipGraph.v1.' + journalId)) === 'off') hidden.add('curve');
     } else {
       const layout = JSON.parse(saved);
       const ids = Array.isArray(layout) ? layout : layout.hidden;

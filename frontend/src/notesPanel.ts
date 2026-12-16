@@ -1,3 +1,4 @@
+import { profileKey } from './profileStorage';
 import { createPager, pageRange } from './journalPager';
 import { api, type SavedNote } from './api';
 import { flashButtonConfirm, showAppToast } from './buttonFeedback';
@@ -47,7 +48,7 @@ interface LocalNotesMirror {
   deletedIds: string[];
 }
 
-const LOCAL_NOTES_STORAGE_KEY = 'rawcharting.notes.v1';
+const LOCAL_NOTES_STORAGE_KEY = profileKey('rawcharting.notes.v1');
 const NOTES_POS_STORAGE_KEY = 'rawcharting.notes.toolboxPos.v1';
 const NOTES_SIZE_STORAGE_KEY = 'rawcharting.notes.toolboxSize.v1';
 const DEFAULT_PANEL_WIDTH = 340;
@@ -459,22 +460,20 @@ export function initNotesPanel(deps: NotesPanelDeps): NotesPanelHandle {
     const cached = new Map(notes.map(n => [n.id, n]));
     let rows = [...catalog.values()];
     if (q) {
-      let legacy = new Set<string>();
-      if (rows.some(n => n.preview === undefined && !cached.has(n.id))) {
-        listRequest = new AbortController();
-        try {
-          const result = await api.getNoteIndex(q, listRequest.signal);
-          legacy = new Set(result.notes.map(n => n.id));
-        } catch {
-          if (version !== listVersion) return;
-          showAppToast('Offline search covers titles and cached previews.', 'warn');
-        }
+      let matches: Set<string> | undefined;
+      listRequest = new AbortController();
+      try {
+        const result = await api.getNoteIndex(q, listRequest.signal);
+        matches = new Set(result.notes.map(n => n.id));
+      } catch {
         if (version !== listVersion) return;
+        showAppToast('Offline search covers titles and cached previews.', 'warn');
       }
+      if (version !== listVersion) return;
       rows = rows.filter(n => {
+        if (matches && !dirtyIds.has(n.id) && !pendingLinks.has(n.id)) return matches.has(n.id);
         const local = cached.get(n.id);
-        return n.title.toLowerCase().includes(q) || (local ? previewFor(local) : n.preview || '').toLowerCase().includes(q)
-          || (!local && legacy.has(n.id));
+        return n.title.toLowerCase().includes(q) || (local ? previewFor(local) : n.preview || '').toLowerCase().includes(q);
       });
     }
     const range = pageRange(rows.length, notePage);

@@ -122,10 +122,10 @@ if exist "frontend\dist\index.html" (
     popd
 )
 
-echo [4/4] Initializing local config and dependency hashes...
-"backend\.venv\Scripts\python.exe" -c "import sys; sys.path.insert(0, 'backend'); from updater import record_dependency_hashes; record_dependency_hashes()"
+echo [4/4] Initializing and verifying the local SQLite database and dependency hashes...
+"backend\.venv\Scripts\python.exe" "backend\setup_storage.py"
 if errorlevel 1 (
-    echo [ERROR] Could not initialize RawCharting storage.
+    echo [ERROR] Storage setup failed. See the message above and re-run setup.bat.
     if /i not "%~1"=="--no-pause" pause
     exit /b 1
 )

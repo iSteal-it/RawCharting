@@ -434,6 +434,7 @@ export class RawChartingLiveBridge {
     this.latestBarByMarket.clear();
     this.seriesBarsByMarket.clear();
     this.latestTickBySymbol.clear();
+    this.chartQuote = undefined;
     for (const entry of this.barListeners) {
       entry.lastEmittedSig = '';
     }

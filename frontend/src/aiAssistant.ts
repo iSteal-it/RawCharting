@@ -1,3 +1,4 @@
+import { profileKey } from './profileStorage';
 import { appendPagedRows, createPager } from './journalPager';
 import { deleteChat, listChats, readChat, saveMessage, type ChatMessage, type ChatPreview } from './chatHistory';
 import type {
@@ -513,7 +514,7 @@ export function initAIAssistant(host: AIAssistantDeps | {
     ui.messages.appendChild(empty);
   }
 
-  const scope = () => journal ? 'journal:'+journal.id() : 'chart';
+  const scope = () => profileKey(journal ? 'journal:'+journal.id() : 'chart');
   let currentChat: ChatPreview | null = null;
   let archiveVersion = 0;
   const pager = createPager('Chat history', page => void showHistory(page));

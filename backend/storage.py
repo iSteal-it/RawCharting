@@ -7,7 +7,6 @@ import json
 import math
 import os
 import re
-import shutil
 import threading
 import time
 import uuid
@@ -17,6 +16,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
+from database import DASHBOARD_SQL, Database, encode
 from config import (
     AI_SETTINGS_FILE,
     DRAWINGS_DIR,
@@ -25,8 +25,6 @@ from config import (
     JOURNAL_BOOKS_DIR,
     JOURNAL_BOOKS_REGISTRY_FILE,
     JOURNAL_DIR,
-    JOURNAL_INDEX_FILE,
-    JOURNAL_SETTINGS_FILE,
     JOURNAL_SNAPSHOTS_DIR,
     MT5_SLTP_CACHE_FILE,
     NEWS_SETTINGS_FILE,
@@ -39,6 +37,7 @@ from config import (
     SKILLS_INDEX_FILE,
     TERMINAL_SETTINGS_FILE,
     WATCHLIST_FILE,
+    initialize_profile,
     ensure_data_dirs,
 )
 from timeframes import (
@@ -268,8 +267,8 @@ def save_preferences(
             "chart_config": copy.deepcopy(current["chart_config"] if chart_config is None else chart_config),
             "native_indicators": sanitized_native,
         }
-        _preferences_cache = (PREFERENCES_FILE, payload)
         _write_json(PREFERENCES_FILE, payload)
+        _preferences_cache = (PREFERENCES_FILE, payload)
         return copy.deepcopy(payload)
 
 
@@ -493,9 +492,9 @@ def save_watchlist_state(
             "lists": next_lists,
             "flag_names": next_flag_names,
         })
+        _write_json(WATCHLIST_FILE, normalized)
         _watchlist_state_cache = normalized
         _watchlist_cache_path = WATCHLIST_FILE
-        _write_json(WATCHLIST_FILE, normalized)
         return _clone_watchlist_state(normalized)
 
 
@@ -896,91 +895,21 @@ def _extract_snapshot_filenames(html: str, pattern: re.Pattern[str] = _SNAPSHOT_
     return set(pattern.findall(html))
 
 
-def _is_snapshot_referenced_in_dirs(
-    filename: str,
-    url_prefix: str,
-    dirs: tuple[Path, ...],
-    *,
-    ignore_id: str = "",
-) -> bool:
-    if not _SNAPSHOT_FILENAME_RE.match(filename):
-        return False
-    token = f"{url_prefix}{filename}"
-    for directory in dirs:
-        if not directory.is_dir():
-            continue
-        for path in directory.glob("*.json"):
-            if path.name in ("index.json", "settings.json"):
-                continue
-            if ignore_id and path.stem == ignore_id:
-                continue
-            try:
-                if token in path.read_text(encoding="utf-8", errors="ignore"):
-                    return True
-            except OSError:
-                return True  # Cannot rule out a reference.
-    return False
+def _snapshot_used(filename: str, journal=False) -> bool:
+    if journal:
+        token = "/api/storage/journal/snapshots/" + filename
+        return bool(_db.run("SELECT 1 FROM trades WHERE instr(html,?) LIMIT 1", (token,)).fetchone())
+    token = "/api/storage/notes/snapshots/" + filename
+    return bool(_db.run("SELECT 1 FROM notes WHERE instr(html,?) LIMIT 1", (token,)).fetchone()
+                or _db.run("SELECT 1 FROM documents WHERE key LIKE 'cards:%' AND instr(value,?) LIMIT 1",
+                           (token,)).fetchone())
 
 
-def _is_snapshot_referenced(filename: str, *, ignore_note_id: str = "") -> bool:
-    return _is_snapshot_referenced_in_dirs(
-        filename,
-        "/api/storage/notes/snapshots/",
-        (NOTES_DIR, NOTES_CHART_CARDS_DIR),
-        ignore_id=ignore_note_id,
-    )
-
-
-def _prune_unused_snapshots_in_dirs(
-    candidates: set[str],
-    snapshots_dir: Path,
-    url_prefix: str,
-    scan_dirs: tuple[tuple[Path, str, bool], ...],
-) -> None:
-    remaining = {f for f in candidates if _SNAPSHOT_FILENAME_RE.match(f)}
-    if not remaining:
-        return
-
-    for directory, skip_stem, skip_index in scan_dirs:
-        if not remaining or not directory.is_dir():
-            continue
-        for path in directory.glob("*.json"):
-            if skip_index and path.name in ("index.json", "settings.json"):
-                continue
-            if skip_stem and path.stem == skip_stem:
-                continue
-            try:
-                text = path.read_text(encoding="utf-8", errors="ignore")
-            except OSError:
-                return  # Retry cleanup later rather than deleting a linked image.
-            still_unused = {
-                fn for fn in remaining
-                if f"{url_prefix}{fn}" not in text
-            }
-            remaining.intersection_update(still_unused)
-            if not remaining:
-                return
-
-    if not remaining:
-        return
-
-    snap_root = snapshots_dir.resolve()
-    for fname in remaining:
-        target = (snapshots_dir / fname).resolve()
-        if snap_root in target.parents and target.is_file():
-            try:
-                target.unlink()
-            except OSError:
-                pass
-
-
-def _prune_unused_snapshots(candidates: set[str], *, ignore_note_id: str = "") -> None:
-    _prune_unused_snapshots_in_dirs(
-        candidates,
-        NOTES_SNAPSHOTS_DIR,
-        "/api/storage/notes/snapshots/",
-        ((NOTES_DIR, ignore_note_id, True), (NOTES_CHART_CARDS_DIR, "", False)),
-    )
+def _prune_unused_snapshots(candidates: set[str], *, journal=False) -> None:
+    directory = JOURNAL_SNAPSHOTS_DIR if journal else NOTES_SNAPSHOTS_DIR
+    for name in candidates:
+        if _SNAPSHOT_FILENAME_RE.fullmatch(name) and not _snapshot_used(name, journal):
+            _db.local.cleanup.append(directory / name)
 
 
 def _save_snapshot_to_dir(
@@ -1060,24 +989,14 @@ def delete_note_snapshot(filename: str) -> bool:
     clean = str(filename or "").strip()
     if not _SNAPSHOT_FILENAME_RE.match(clean):
         return False
-    with _lock:
-        if _is_snapshot_referenced(clean):
+    with _lock, _db.transaction():
+        if _snapshot_used(clean):
             return False
         path = get_note_snapshot_path(clean)
         if not path:
             return False
         path.unlink()
         return True
-
-
-def _read_notes_index() -> list[dict[str, Any]]:
-    data = _read_json(NOTES_INDEX_FILE, {"notes": []})
-    items = data.get("notes", []) if isinstance(data, dict) else []
-    return list(items) if isinstance(items, list) else []
-
-
-def _write_notes_index(items: list[dict[str, Any]]) -> None:
-    _write_json(NOTES_INDEX_FILE, {"notes": items})
 
 
 def _sanitize_note_id(raw_id: str | None) -> str:
@@ -1118,30 +1037,14 @@ def _note_body(nid: str, meta: dict[str, Any]) -> dict[str, Any]:
 
 
 def list_notes() -> list[dict[str, Any]]:
-    """Compatibility path for clients requesting a complete export."""
-    with _lock:
-        result = [_note_body(nid, meta) for meta in _read_notes_index()
-                  if isinstance(meta, dict) and (nid := _sanitize_note_id(meta.get("id")))]
-        return sorted(result, key=lambda n: n["updated_at"], reverse=True)
+    with _lock, _db.transaction():
+        return [dict(json.loads(meta), content_html=html) for meta, html in
+                _db.run("SELECT metadata,html FROM notes ORDER BY updated_at DESC")]
 
 
 def note_index(search: str = "") -> list[dict[str, Any]]:
-    """Return lightweight rows. Older indexes lack a preview, so inspect them only for search."""
-    query = search.strip().casefold()
-    with _lock:
-        rows = _read_notes_index()
-    result = []
-    for row in rows:
-        if not isinstance(row, dict) or not (nid := _sanitize_note_id(row.get("id"))):
-            continue
-        if query and query not in str(row.get("title", "")).casefold():
-            preview = row.get("preview")
-            if preview is None:
-                preview = _legacy_preview(NOTES_DIR, nid, _clamp_non_neg_int(row.get("updated_at")))
-            if query not in preview.casefold():
-                continue
-        result.append({**row, "id": nid})
-    return result
+    with _lock, _db.transaction():
+        return _db.note_index(search.strip().casefold())
 
 
 class _PreviewParser(HTMLParser):
@@ -1173,7 +1076,7 @@ class _PreviewParser(HTMLParser):
             self.text.append(data)
 
 
-def _note_preview(content: str) -> str:
+def _note_text(content: str) -> str:
     parser = _PreviewParser()
     parser.feed(content)
     parser.close()
@@ -1182,23 +1085,22 @@ def _note_preview(content: str) -> str:
     if not preview and parser.snapshots:
         count = len(parser.snapshots)
         preview = parser.snapshots[0].strip() if count == 1 else f"[{count} Snapshots]"
-    return preview[:90]
+    return preview
 
 
-@lru_cache(maxsize=16384)
-def _legacy_preview(directory: Path, nid: str, updated_at: int) -> str:
-    # Directory and edit timestamp keep the cache separate across profiles and revisions.
-    return _note_preview(_note_body(nid, {})["content_html"])
+def _note_preview(content: str) -> str:
+    return _note_text(content)[:90]
 
 
 def note_bodies(ids: list[str]) -> list[dict[str, Any]]:
-    with _lock:
+    with _lock, _db.transaction():
         rows = []
         for nid in dict.fromkeys(ids):
-            if (nid and nid.lower() != NOTES_INDEX_FILE.stem.lower() and nid == _sanitize_note_id(nid)
-                    and (NOTES_DIR / f"{nid}.json").is_file()):
-                note = _note_body(nid, {})
-                rows.append(note)
+            row = _db.run("SELECT metadata,html FROM notes WHERE id=?", (nid,)).fetchone()
+            if row:
+                meta = json.loads(row[0])
+                meta.pop("preview", None)
+                rows.append(dict(meta, content_html=row[1]))
         return rows
 
 
@@ -1209,11 +1111,10 @@ def save_note(
     todos_total: int = 0,
     todos_done: int = 0,
 ) -> dict[str, Any]:
-    """Create or update a user note inside local user storage (`data/notes/`)."""
-    with _lock:
+    """Create or update a note and its search index in one transaction."""
+    with _lock, _db.transaction():
         ensure_data_dirs()
         now_ms = int(time.time() * 1000)
-        items = _read_notes_index()
         nid = _sanitize_note_id(note_id) or uuid.uuid4().hex[:12]
 
         clean_title = str(title or "").strip()[:MAX_NOTE_TITLE_LEN]
@@ -1221,15 +1122,8 @@ def save_note(
         total_count = _clamp_non_neg_int(todos_total)
         done_count = min(total_count, _clamp_non_neg_int(todos_done))
 
-        existing_idx = next(
-            (i for i, item in enumerate(items) if isinstance(item, dict) and item.get("id") == nid),
-            None,
-        )
-        existing_meta = items[existing_idx] if existing_idx is not None else {}
-        created_at = _clamp_non_neg_int(existing_meta.get("created_at")) or now_ms
-
-        note_file = NOTES_DIR / f"{nid}.json"
-        old_body = _read_json(note_file, {}) if note_file.exists() else {}
+        old_body = next(iter(note_bodies([nid])), {})
+        created_at = old_body.get("created_at") or now_ms
         old_html = str(old_body.get("content_html", "") or "") if isinstance(old_body, dict) else ""
 
         meta = {
@@ -1244,42 +1138,21 @@ def save_note(
             **meta,
             "content_html": clean_html,
         }
-        _write_json(note_file, full_note)
-        meta["preview"] = _note_preview(clean_html)
-
-        if existing_idx is not None:
-            items[existing_idx] = meta
-        else:
-            items.append(meta)
-        items.sort(key=lambda n: _clamp_non_neg_int(n.get("updated_at")), reverse=True)
-        _write_notes_index(items)
-
+        text = _note_text(clean_html)
+        _db.save_note(dict(meta, preview=text[:90]), clean_html, text)
         removed_snaps = _extract_snapshot_filenames(old_html) - _extract_snapshot_filenames(clean_html)
-        _prune_unused_snapshots(removed_snaps, ignore_note_id=nid)
+        _prune_unused_snapshots(removed_snaps)
         return full_note
 
 
 def delete_note(note_id: str) -> bool:
-    """Delete a user note from local user storage (`data/notes/`)."""
-    with _lock:
-        nid = _sanitize_note_id(note_id)
-        if not nid:
+    with _lock, _db.transaction():
+        rows = note_bodies([note_id])
+        if not rows:
             return False
-        items = _read_notes_index()
-        filtered = [item for item in items if not isinstance(item, dict) or item.get("id") != nid]
-        deleted = len(filtered) != len(items)
-        if deleted:
-            _write_notes_index(filtered)
-        note_path = NOTES_DIR / f"{nid}.json"
-        old_snaps: set[str] = set()
-        if note_path.exists():
-            old_body = _read_json(note_path, {})
-            if isinstance(old_body, dict):
-                old_snaps = _extract_snapshot_filenames(str(old_body.get("content_html", "") or ""))
-            note_path.unlink()
-            deleted = True
-        _prune_unused_snapshots(old_snaps, ignore_note_id=nid)
-        return deleted
+        _db.run("DELETE FROM notes WHERE id=?", (note_id,))
+        _prune_unused_snapshots(_extract_snapshot_filenames(rows[0]["content_html"]))
+        return True
 
 
 def _sanitize_chart_cards(raw_cards: Any) -> list[dict[str, Any]]:
@@ -1319,9 +1192,8 @@ def _sanitize_chart_cards(raw_cards: Any) -> list[dict[str, Any]]:
 
 
 def get_chart_note_cards(symbol: str) -> dict[str, Any]:
-    with _lock:
-        path = _symbol_path(NOTES_CHART_CARDS_DIR, symbol)
-        data = _read_json(path, {"symbol": symbol, "cards": []})
+    with _lock, _db.transaction():
+        data = _db.get("cards:" + symbol, {})
         return {
             "symbol": data.get("symbol", symbol),
             "cards": _sanitize_chart_cards(data.get("cards", [])),
@@ -1330,9 +1202,8 @@ def get_chart_note_cards(symbol: str) -> dict[str, Any]:
 
 
 def save_chart_note_cards(symbol: str, cards: list[dict[str, Any]]) -> dict[str, Any]:
-    with _lock:
-        path = _symbol_path(NOTES_CHART_CARDS_DIR, symbol)
-        old_data = _read_json(path, {"cards": []}) if path.exists() else {}
+    with _lock, _db.transaction():
+        old_data = _db.get("cards:" + symbol, {})
         old_snaps: set[str] = set()
         if isinstance(old_data, dict):
             for c in old_data.get("cards", []):
@@ -1349,14 +1220,7 @@ def save_chart_note_cards(symbol: str, cards: list[dict[str, Any]]) -> dict[str,
             "cards": sanitized,
             "updated_at": int(time.time()),
         }
-        if not sanitized:
-            if path.exists():
-                try:
-                    path.unlink()
-                except OSError:
-                    _write_json(path, payload)
-        else:
-            _write_json(path, payload)
+        _db.put("cards:" + symbol, payload)
         _prune_unused_snapshots(old_snaps - new_snaps)
         return payload
 
@@ -1542,8 +1406,8 @@ def save_news_settings(
                 else _normalize_news_category(category)
             ),
         }
-        _news_settings_cache = (NEWS_SETTINGS_FILE, payload)
         _write_json(NEWS_SETTINGS_FILE, payload)
+        _news_settings_cache = (NEWS_SETTINGS_FILE, payload)
         return _format_news_settings(payload)
 
 
@@ -1968,92 +1832,32 @@ def _normalize_journal_record(raw: dict[str, Any], entry_id: str) -> dict[str, A
     }
 
 
-_mt5_sltp_cache_data: dict[str, dict[str, Any]] | None = None
-_mt5_sltp_cache_path: Path | None = None
-_MT5_SLTP_MAX_ENTRIES = 2500
-
-
-def _load_mt5_sltp_cache() -> dict[str, dict[str, Any]]:
-    global _mt5_sltp_cache_data, _mt5_sltp_cache_path
-    with _lock:
-        if _mt5_sltp_cache_data is not None and _mt5_sltp_cache_path == MT5_SLTP_CACHE_FILE:
-            return _mt5_sltp_cache_data
-        raw = _read_json(MT5_SLTP_CACHE_FILE, {"positions": {}})
-        pos_raw = raw.get("positions") if isinstance(raw, dict) else {}
-        cleaned: dict[str, dict[str, Any]] = {}
-        if isinstance(pos_raw, dict):
-            for k, v in pos_raw.items():
-                if not isinstance(k, str) or not isinstance(v, dict):
-                    continue
-                cleaned[k] = {
-                    "sl": _opt_float(v.get("sl")),
-                    "tp": _opt_float(v.get("tp")),
-                    "updated_ms": _clamp_non_neg_int(v.get("updated_ms")),
-                }
-        _mt5_sltp_cache_data = cleaned
-        _mt5_sltp_cache_path = MT5_SLTP_CACHE_FILE
-        return _mt5_sltp_cache_data
-
-
 def get_mt5_sltp_cache(account_login: Any, server: Any) -> dict[int, dict[str, Any]]:
-    login_str = str(account_login or "").strip()
-    srv_str = str(server or "").strip()
-    if not login_str:
+    if not account_login:
         return {}
-    prefix = f"{login_str}|{srv_str}|"
-    with _lock:
-        cache = _load_mt5_sltp_cache()
-        out: dict[int, dict[str, Any]] = {}
-        for key, rec in cache.items():
-            if not key.startswith(prefix):
-                continue
-            pid_str = key[len(prefix):]
-            try:
-                pid = int(pid_str)
-            except ValueError:
-                continue
-            if pid > 0:
-                out[pid] = dict(rec)
-        return out
+    account = f"{str(account_login).strip()}|{str(server or '').strip()}"
+    with _lock, _db.transaction():
+        return {pid: dict(sl=sl, tp=tp, updated_ms=ts) for pid, sl, tp, ts in
+                _db.run("SELECT position,sl,tp,updated_ms FROM levels WHERE account=?", (account,))}
 
 
-def upsert_mt5_sltp_cache(
-    account_login: Any,
-    server: Any,
-    updates: dict[int, tuple[float | None, float | None]],
-    now_ms: int | None = None,
-) -> None:
-    login_str = str(account_login or "").strip()
-    srv_str = str(server or "").strip()
-    if not login_str or not updates:
+def upsert_mt5_sltp_cache(account_login, server, updates, now_ms=None):
+    if not account_login or not updates:
         return
+    account = f"{str(account_login).strip()}|{str(server or '').strip()}"
     ts = int(now_ms if now_ms is not None else time.time() * 1000)
-    with _lock:
-        cache = _load_mt5_sltp_cache()
-        changed = False
-        for pid, (raw_sl, raw_tp) in updates.items():
+    with _lock, _db.transaction():
+        for pid, (sl, tp) in updates.items():
             if not isinstance(pid, int) or pid <= 0:
                 continue
-            sl_val = _opt_float(raw_sl)
-            tp_val = _opt_float(raw_tp)
-            key = f"{login_str}|{srv_str}|{pid}"
-            prev = cache.get(key)
-            if prev is None:
-                if sl_val is None and tp_val is None:
-                    continue
-                cache[key] = {"sl": sl_val, "tp": tp_val, "updated_ms": ts}
-                changed = True
-            else:
-                if prev.get("sl") != sl_val or prev.get("tp") != tp_val:
-                    cache[key] = {"sl": sl_val, "tp": tp_val, "updated_ms": ts}
-                    changed = True
-        if not changed:
-            return
-        if len(cache) > _MT5_SLTP_MAX_ENTRIES:
-            ordered_keys = sorted(cache.keys(), key=lambda k: cache[k].get("updated_ms", 0))
-            for old_k in ordered_keys[: len(cache) - _MT5_SLTP_MAX_ENTRIES]:
-                cache.pop(old_k, None)
-        _write_json(MT5_SLTP_CACHE_FILE, {"positions": cache})
+            sl, tp = _opt_float(sl), _opt_float(tp)
+            if sl is None and tp is None and not _db.run(
+                    "SELECT 1 FROM levels WHERE account=? AND position=?", (account, pid)).fetchone():
+                continue
+            _db.run("""INSERT INTO levels VALUES(?,?,?,?,?) ON CONFLICT(account,position)
+                       DO UPDATE SET sl=excluded.sl,tp=excluded.tp,updated_ms=excluded.updated_ms
+                       WHERE sl IS NOT excluded.sl OR tp IS NOT excluded.tp""", (account, pid, sl, tp, ts))
+        _db.run("DELETE FROM levels WHERE rowid IN (SELECT rowid FROM levels ORDER BY updated_ms DESC LIMIT -1 OFFSET 2500)")
 
 
 _JOURNAL_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
@@ -2072,93 +1876,65 @@ def _sanitize_journal_name(raw: Any, fallback: str = DEFAULT_JOURNAL_NAME) -> st
     return clean or fallback
 
 
-def _journal_book_dir(journal_id: str) -> Path:
-    return JOURNAL_BOOKS_DIR / journal_id
+def _initialize_database():
+    """Import an existing profile once. Never alter the original JSON files."""
+    now = int(time.time() * 1000)
+    _db.put("namespace", uuid.uuid4().hex)
+    registry = _read_json(JOURNAL_BOOKS_REGISTRY_FILE, None)
+    if not registry:
+        registry = {"active_journal_id": DEFAULT_JOURNAL_ID, "journals": [
+            dict(id=DEFAULT_JOURNAL_ID, name=DEFAULT_JOURNAL_NAME, created_at=now, updated_at=now)]}
+    _db.put("registry", registry)
+    for book in registry["journals"]:
+        jid = _sanitize_journal_id(book["id"])
+        if not jid:
+            raise ValueError("Invalid legacy journal identifier")
+        directory = JOURNAL_BOOKS_DIR / jid
+        settings_file = directory / "settings.json"
+        if jid == DEFAULT_JOURNAL_ID and not (directory / "index.json").exists():
+            directory = JOURNAL_DIR
+            if not settings_file.is_file():
+                settings_file = directory / "settings.json"
+        _db.put("settings:" + jid, _read_json(settings_file, {}))
+        for meta in _read_json(directory / "index.json", {}).get("entries", []):
+            eid = _sanitize_note_id(meta["id"])
+            body = _read_json(directory / (eid + ".json"), {})
+            _db.save_trade(jid, _normalize_journal_record({**meta, **body}, eid))
+    for meta in _read_json(NOTES_INDEX_FILE, {}).get("notes", []):
+        nid = _sanitize_note_id(meta["id"])
+        note = _note_body(nid, meta)
+        html = note.pop("content_html")
+        text = _note_text(html)
+        _db.save_note(dict(note, preview=text[:90]), html, text)
+    for path in NOTES_CHART_CARDS_DIR.glob("*.json"):
+        cards = _read_json(path, {})
+        _db.put("cards:" + cards.get("symbol", path.stem), cards)
+    for key, row in _read_json(MT5_SLTP_CACHE_FILE, {}).get("positions", {}).items():
+        account, _, pid = key.rpartition("|")
+        if pid.isdigit():
+            _db.run("INSERT OR REPLACE INTO levels VALUES(?,?,?,?,?)",
+                    (account, int(pid), row.get("sl"), row.get("tp"), row.get("updated_ms", 0)))
 
 
-def _journal_index_file(journal_id: str) -> Path:
-    return _journal_book_dir(journal_id) / "index.json"
+_db = Database(JOURNAL_DIR.parent / "database" / "rawcharting.db", _initialize_database, initialize_profile)
 
 
-def _journal_settings_file(journal_id: str) -> Path:
-    return _journal_book_dir(journal_id) / "settings.json"
-
-
-def _ensure_journals_initialized() -> dict[str, Any]:
+def initialize_database():
+    ensure_data_dirs()
     with _lock:
-        now_ms = int(time.time() * 1000)
+        existing = _db.path.exists()
+        with _db.transaction():
+            namespace = _db.get("namespace", "")
+            if not namespace:
+                namespace = uuid.uuid4().hex
+                _db.put("namespace", namespace)
+        if existing:
+            _db.backup()
+        return namespace
 
-        if JOURNAL_BOOKS_REGISTRY_FILE.exists():
-            raw = _read_json(JOURNAL_BOOKS_REGISTRY_FILE, {})
-            raw_list = raw.get("journals") if isinstance(raw, dict) else None
-            journals: list[dict[str, Any]] = []
-            seen: set[str] = set()
-            if isinstance(raw_list, list):
-                for item in raw_list:
-                    if not isinstance(item, dict):
-                        continue
-                    jid = _sanitize_journal_id(item.get("id"))
-                    if not jid or jid in seen:
-                        continue
-                    seen.add(jid)
-                    c_at = _clamp_non_neg_int(item.get("created_at")) or now_ms
-                    u_at = _clamp_non_neg_int(item.get("updated_at")) or c_at
-                    journals.append({
-                        "id": jid,
-                        "name": _sanitize_journal_name(item.get("name"), f"Journal {len(journals) + 1}"),
-                        "created_at": c_at,
-                        "updated_at": u_at,
-                    })
-            if journals:
-                active_id = _sanitize_journal_id(raw.get("active_journal_id") if isinstance(raw, dict) else "")
-                if active_id not in seen:
-                    active_id = journals[0]["id"]
-                    _write_json(
-                        JOURNAL_BOOKS_REGISTRY_FILE,
-                        {"active_journal_id": active_id, "journals": journals},
-                    )
-                return {"active_journal_id": active_id, "journals": journals}
 
-        # Migrate legacy single-journal files into `data/journal/books/default/`.
-        default_dir = _journal_book_dir(DEFAULT_JOURNAL_ID)
-        default_dir.mkdir(parents=True, exist_ok=True)
-
-        if JOURNAL_INDEX_FILE.exists() and not _journal_index_file(DEFAULT_JOURNAL_ID).exists():
-            shutil.move(str(JOURNAL_INDEX_FILE), str(_journal_index_file(DEFAULT_JOURNAL_ID)))
-        elif not _journal_index_file(DEFAULT_JOURNAL_ID).exists():
-            _write_json(_journal_index_file(DEFAULT_JOURNAL_ID), {"entries": []})
-
-        if JOURNAL_SETTINGS_FILE.exists() and not _journal_settings_file(DEFAULT_JOURNAL_ID).exists():
-            shutil.move(str(JOURNAL_SETTINGS_FILE), str(_journal_settings_file(DEFAULT_JOURNAL_ID)))
-        elif not _journal_settings_file(DEFAULT_JOURNAL_ID).exists():
-            _write_json(
-                _journal_settings_file(DEFAULT_JOURNAL_ID),
-                {"last_account_key": "", "accounts": {}},
-            )
-
-        for legacy_file in list(JOURNAL_DIR.glob("*.json")):
-            if legacy_file.name in ("index.json", "settings.json", "journals.json"):
-                continue
-            eid = _sanitize_note_id(legacy_file.stem)
-            if not eid:
-                continue
-            dest = default_dir / legacy_file.name
-            if not dest.exists():
-                shutil.move(str(legacy_file), str(dest))
-
-        registry = {
-            "active_journal_id": DEFAULT_JOURNAL_ID,
-            "journals": [
-                {
-                    "id": DEFAULT_JOURNAL_ID,
-                    "name": DEFAULT_JOURNAL_NAME,
-                    "created_at": now_ms,
-                    "updated_at": now_ms,
-                }
-            ],
-        }
-        _write_json(JOURNAL_BOOKS_REGISTRY_FILE, registry)
-        return registry
+def _ensure_journals_initialized():
+    return _db.get("registry")
 
 
 def _resolve_journal_id(journal_id: str | None = None) -> str:
@@ -2171,19 +1947,8 @@ def _resolve_journal_id(journal_id: str | None = None) -> str:
     return jid
 
 
-def _all_journal_scan_dirs(*, ignore_journal_id: str = "", ignore_entry_id: str = "") -> tuple[tuple[Path, str, bool], ...]:
-    reg = _ensure_journals_initialized()
-    dirs: list[tuple[Path, str, bool]] = []
-    for j in reg["journals"]:
-        jid = j["id"]
-        skip_stem = ignore_entry_id if (not ignore_journal_id or jid == ignore_journal_id) else ""
-        dirs.append((_journal_book_dir(jid), skip_stem, True))
-    return tuple(dirs)
-
-
 def _journal_entry_count(journal_id: str) -> int:
-    items = _read_journal_index(journal_id)
-    return sum(1 for item in items if isinstance(item, dict) and _sanitize_note_id(item.get("id")))
+    return _db.run("SELECT count(*) FROM trades WHERE journal=?", (journal_id,)).fetchone()[0]
 
 
 def _format_journals_response(reg: dict[str, Any]) -> dict[str, Any]:
@@ -2200,13 +1965,13 @@ def _format_journals_response(reg: dict[str, Any]) -> dict[str, Any]:
 
 
 def list_journals() -> dict[str, Any]:
-    with _lock:
+    with _lock, _db.transaction():
         reg = _ensure_journals_initialized()
         return _format_journals_response(reg)
 
 
 def create_journal(name: str, *, activate: bool = True) -> dict[str, Any]:
-    with _lock:
+    with _lock, _db.transaction():
         reg = _ensure_journals_initialized()
         now_ms = int(time.time() * 1000)
         existing_ids = {j["id"] for j in reg["journals"]}
@@ -2215,11 +1980,7 @@ def create_journal(name: str, *, activate: bool = True) -> dict[str, Any]:
             jid = uuid.uuid4().hex[:12]
         fallback_name = f"Journal {len(reg['journals']) + 1}"
         clean_name = _sanitize_journal_name(name, fallback_name)
-        book_dir = _journal_book_dir(jid)
-        book_dir.mkdir(parents=True, exist_ok=True)
-        _write_json(_journal_index_file(jid), {"entries": []})
-        _write_json(
-            _journal_settings_file(jid),
+        _db.put("settings:" + jid,
             {
                 "last_account_key": "",
                 "accounts": {},
@@ -2238,7 +1999,7 @@ def create_journal(name: str, *, activate: bool = True) -> dict[str, Any]:
         journals = [*reg["journals"], new_journal]
         active_id = jid if activate else reg["active_journal_id"]
         next_reg = {"active_journal_id": active_id, "journals": journals}
-        _write_json(JOURNAL_BOOKS_REGISTRY_FILE, next_reg)
+        _db.put("registry", next_reg)
         resp = _format_journals_response(next_reg)
         resp["journal"] = {**new_journal, "entry_count": 0}
         return resp
@@ -2256,7 +2017,11 @@ def restore_journal_copy(data: dict) -> dict:
             raise ValueError("Invalid binding")
         binding = {"account_key": key, "path": binding["path"]}
     overrides = cfg.get("pip_overrides", {})
-    if any(not k or not 1e-10 <= v <= 1e10 for k, v in overrides.items()):
+    if not isinstance(overrides, dict) or any(
+        not isinstance(k, str) or not k or isinstance(v, bool)
+        or not isinstance(v, (int, float)) or not math.isfinite(v) or not 1e-10 <= v <= 1e10
+        for k, v in overrides.items()
+    ):
         raise ValueError("Invalid overrides")
     settings = {
         "mt5_binding": binding, "last_account_key": key, "pip_overrides": overrides,
@@ -2276,11 +2041,9 @@ def restore_journal_copy(data: dict) -> dict:
         if row["source"] == "mt5" and (not binding or row["account_key"] != key):
             raise ValueError("Mixed MT5 accounts")
         rows.append(row)
-    with _lock:
+    with _lock, _db.transaction():
         registry = _ensure_journals_initialized()
         jid = uuid.uuid4().hex[:12]
-        directory = _journal_book_dir(jid)
-        directory.mkdir(exist_ok=False)
         files = {}
         try:
             for row in rows:
@@ -2291,23 +2054,24 @@ def restore_journal_copy(data: dict) -> dict:
                     html = html.replace("/api/storage/journal/snapshots/" + filename,
                                         "/api/storage/journal/snapshots/" + files[filename])
                 row["content_html"] = html
-                _write_json(directory / (row["id"] + ".json"), row)
-            _write_json(_journal_index_file(jid), {"entries": [_journal_meta_from_full(e) for e in rows]})
-            _write_json(_journal_settings_file(jid), settings)
+                _db.save_trade(jid, row)
+            _db.put("settings:" + jid, settings)
+            _save_account_history(jid, key, data.get("cashflows"), data.get("points", []))
+            if isinstance(data.get("review"), dict):
+                _db.put("review:" + jid, data["review"])
             now = int(time.time() * 1000)
             book = {"id": jid, "name": _sanitize_journal_name(data["name"], "Restored journal"),
                     "created_at": now, "updated_at": now}
-            _write_json(JOURNAL_BOOKS_REGISTRY_FILE, {**registry, "journals": [*registry["journals"], book]})
+            _db.put("registry", {**registry, "journals": [*registry["journals"], book]})
             return book
         except Exception:
-            shutil.rmtree(directory, ignore_errors=True)
             for filename in files.values():
                 (JOURNAL_SNAPSHOTS_DIR / filename).unlink(missing_ok=True)
             raise
 
 
 def rename_journal(journal_id: str, name: str) -> dict[str, Any] | None:
-    with _lock:
+    with _lock, _db.transaction():
         reg = _ensure_journals_initialized()
         jid = _sanitize_journal_id(journal_id)
         if not jid:
@@ -2329,25 +2093,25 @@ def rename_journal(journal_id: str, name: str) -> dict[str, Any] | None:
         if target is None:
             return None
         next_reg = {"active_journal_id": reg["active_journal_id"], "journals": journals}
-        _write_json(JOURNAL_BOOKS_REGISTRY_FILE, next_reg)
+        _db.put("registry", next_reg)
         resp = _format_journals_response(next_reg)
         resp["journal"] = {**target, "entry_count": _journal_entry_count(jid)}
         return resp
 
 
 def set_active_journal(journal_id: str) -> dict[str, Any] | None:
-    with _lock:
+    with _lock, _db.transaction():
         reg = _ensure_journals_initialized()
         jid = _sanitize_journal_id(journal_id)
         if not jid or not any(j["id"] == jid for j in reg["journals"]):
             return None
         next_reg = {"active_journal_id": jid, "journals": reg["journals"]}
-        _write_json(JOURNAL_BOOKS_REGISTRY_FILE, next_reg)
+        _db.put("registry", next_reg)
         return _format_journals_response(next_reg)
 
 
 def delete_journal(journal_id: str) -> tuple[bool, str, dict[str, Any] | None]:
-    with _lock:
+    with _lock, _db.transaction():
         reg = _ensure_journals_initialized()
         jid = _sanitize_journal_id(journal_id)
         if not jid or not any(j["id"] == jid for j in reg["journals"]):
@@ -2355,43 +2119,28 @@ def delete_journal(journal_id: str) -> tuple[bool, str, dict[str, Any] | None]:
         if len(reg["journals"]) <= 1:
             return False, "Cannot delete the only remaining journal. Create a new journal first.", None
 
-        book_dir = _journal_book_dir(jid)
-        removed_snaps: set[str] = set()
-        if book_dir.is_dir():
-            for path in book_dir.glob("*.json"):
-                if path.name in ("index.json", "settings.json"):
-                    continue
-                try:
-                    body = json.loads(path.read_text(encoding="utf-8"))
-                    if isinstance(body, dict):
-                        removed_snaps.update(
-                            _extract_snapshot_filenames(
-                                str(body.get("content_html", "") or ""),
-                                _JOURNAL_SNAPSHOT_SRC_RE,
-                            )
-                        )
-                except (OSError, ValueError):
-                    pass
-            shutil.rmtree(book_dir, ignore_errors=True)
+        removed_snaps = set()
+        for (html,) in _db.run("SELECT html FROM trades WHERE journal=?", (jid,)):
+            removed_snaps.update(_extract_snapshot_filenames(html, _JOURNAL_SNAPSHOT_SRC_RE))
+        for table in ("trades", "equity", "cashflows"):
+            _db.run(f"DELETE FROM {table} WHERE journal=?", (jid,))
+        _db.run("DELETE FROM documents WHERE key IN (?,?,?,?)",
+                ("settings:" + jid, "review:" + jid, "revision:" + jid, "flows:" + jid))
 
         remaining = [j for j in reg["journals"] if j["id"] != jid]
         next_active = reg["active_journal_id"]
         if next_active == jid or not any(j["id"] == next_active for j in remaining):
             next_active = remaining[0]["id"]
         next_reg = {"active_journal_id": next_active, "journals": remaining}
-        _write_json(JOURNAL_BOOKS_REGISTRY_FILE, next_reg)
+        _db.put("registry", next_reg)
 
-        _prune_unused_snapshots_in_dirs(
-            removed_snaps,
-            JOURNAL_SNAPSHOTS_DIR,
-            "/api/storage/journal/snapshots/",
-            _all_journal_scan_dirs(),
-        )
+        _prune_unused_snapshots(removed_snaps, journal=True)
         return True, "", _format_journals_response(next_reg)
 
 
 def _touch_journal_updated(journal_id: str, now_ms: int | None = None) -> None:
     reg = _ensure_journals_initialized()
+    _db.put("revision:" + journal_id, uuid.uuid4().hex)
     ts = int(now_ms if now_ms is not None else time.time() * 1000)
     changed = False
     journals: list[dict[str, Any]] = []
@@ -2405,33 +2154,28 @@ def _touch_journal_updated(journal_id: str, now_ms: int | None = None) -> None:
         else:
             journals.append(j)
     if changed:
-        _write_json(
-            JOURNAL_BOOKS_REGISTRY_FILE,
+        _db.put("registry",
             {"active_journal_id": reg["active_journal_id"], "journals": journals},
         )
 
 
 def _read_journal_index(journal_id: str | None = None) -> list[dict[str, Any]]:
     jid = _resolve_journal_id(journal_id)
-    data = _read_json(_journal_index_file(jid), {"entries": []})
-    items = data.get("entries", []) if isinstance(data, dict) else []
-    return list(items) if isinstance(items, list) else []
-
-
-def _write_journal_index(items: list[dict[str, Any]], journal_id: str | None = None) -> None:
-    jid = _resolve_journal_id(journal_id)
-    _write_json(_journal_index_file(jid), {"entries": items})
-
-
-def _journal_meta_from_full(full: dict[str, Any]) -> dict[str, Any]:
-    return {k: v for k, v in full.items() if k != "content_html"}
+    return [json.loads(row[0]) for row in _db.run("SELECT metadata FROM trades WHERE journal=?", (jid,))]
 
 
 def journal_price_ranges(journal_id: str, account: str, entry_id: str | None = None) -> list[dict]:
     """The index contains the fill times and symbol. Do not load notes for price requests."""
-    with _lock:
+    with _lock, _db.transaction():
         result = []
-        for row in _read_journal_index(journal_id):
+        jid = _resolve_journal_id(journal_id)
+        sql = "SELECT metadata FROM trades WHERE journal=? AND account=?"
+        args = [jid, account]
+        if entry_id is not None:
+            sql += " AND id=?"
+            args.append(entry_id)
+        for (meta,) in _db.run(sql, args):
+            row = json.loads(meta)
             if not isinstance(row, dict) or row.get("source") != "mt5" or row.get("account_key") != account:
                 continue
             if entry_id is not None and row.get("id") != entry_id:
@@ -2442,54 +2186,36 @@ def journal_price_ranges(journal_id: str, account: str, entry_id: str | None = N
         return result
 
 
-def list_journal_entries(journal_id: str | None = None) -> list[dict[str, Any]]:
-    """Load all trade journal entries from local user storage for the selected journal."""
-    with _lock:
+def list_journal_entries(journal_id: str | None = None, **filters) -> list[dict[str, Any]]:
+    with _lock, _db.transaction():
+        return _db.trades(_resolve_journal_id(journal_id), **filters)
+
+
+def edit_journal(journal_id, known_revision, *, payload=None, delete_id=None):
+    """Return fresh totals only if the caller held every other row before this edit."""
+    with _lock, _db.transaction():
         jid = _resolve_journal_id(journal_id)
-        book_dir = _journal_book_dir(jid)
-        items = _read_journal_index(jid)
-        result: list[dict[str, Any]] = []
-        for meta in items:
-            if not isinstance(meta, dict):
-                continue
-            eid = _sanitize_note_id(meta.get("id"))
-            if not eid:
-                continue
-            entry_path = book_dir / f"{eid}.json"
-            body = _read_json(entry_path, {})
-            if not isinstance(body, dict):
-                body = {}
-            merged = {**meta, **body}
-            result.append(_normalize_journal_record(merged, eid))
-        result.sort(key=lambda e: (e.get("traded_at", 0), e.get("updated_at", 0)), reverse=True)
-        return result
+        same = known_revision is not None and known_revision == _db.get("revision:" + jid, "initial")
+        if payload is not None:
+            result = save_journal_entry(payload, journal_id=jid)
+        else:
+            if not delete_journal_entry(delete_id, journal_id=jid):
+                raise ValueError("Journal entry not found")
+            result = {"deleted": True, "id": delete_id}
+        return {**result, **_dashboard_snapshot(jid)} if same else result
 
 
 def save_journal_entry(payload: dict[str, Any], *, journal_id: str | None = None) -> dict[str, Any]:
     """Create or update a trade journal entry inside the selected journal."""
-    with _lock:
+    with _lock, _db.transaction():
         jid = _resolve_journal_id(journal_id)
-        book_dir = _journal_book_dir(jid)
-        book_dir.mkdir(parents=True, exist_ok=True)
         now_ms = int(time.time() * 1000)
-        items = _read_journal_index(jid)
         eid = _sanitize_note_id(payload.get("id")) or uuid.uuid4().hex[:12]
 
-        existing_idx = next(
-            (i for i, item in enumerate(items) if isinstance(item, dict) and item.get("id") == eid),
-            None,
-        )
-        existing_meta = items[existing_idx] if existing_idx is not None else {}
-        created_at = _clamp_non_neg_int(existing_meta.get("created_at")) or now_ms
-
-        entry_file = book_dir / f"{eid}.json"
-        old_body = _read_json(entry_file, {}) if entry_file.exists() else {}
-        old_html = str(old_body.get("content_html", "") or "") if isinstance(old_body, dict) else ""
-        prev_rec = {
-            **(existing_meta if isinstance(existing_meta, dict) else {}),
-            **(old_body if isinstance(old_body, dict) else {}),
-        }
-        has_prev = existing_idx is not None or entry_file.exists()
+        prev_rec = next(iter(_db.trades(jid, entry_id=eid)), {})
+        created_at = prev_rec.get("created_at") or now_ms
+        old_html = prev_rec.get("content_html", "")
+        has_prev = bool(prev_rec)
         # A position can close while its notes are being edited. An old editor
         # payload must never change the broker deal back into an open position.
         if (prev_rec.get("source") == "mt5" and prev_rec.get("status") != "open"
@@ -2537,65 +2263,28 @@ def save_journal_entry(payload: dict[str, Any], *, journal_id: str | None = None
         ):
             _require_journal_terminal(get_journal_settings(jid), payload.get("terminal_path") or "",
                                       normalized["account_key"])
-        _write_json(entry_file, normalized)
-
-        meta = _journal_meta_from_full(normalized)
-        if existing_idx is not None:
-            items[existing_idx] = meta
-        else:
-            items.append(meta)
-        items.sort(
-            key=lambda e: (_clamp_non_neg_int(e.get("traded_at")), _clamp_non_neg_int(e.get("updated_at"))),
-            reverse=True,
-        )
-        _write_journal_index(items, jid)
+        _db.save_trade(jid, normalized)
         _touch_journal_updated(jid, now_ms)
 
         removed_snaps = (
             _extract_snapshot_filenames(old_html, _JOURNAL_SNAPSHOT_SRC_RE)
             - _extract_snapshot_filenames(normalized["content_html"], _JOURNAL_SNAPSHOT_SRC_RE)
         )
-        _prune_unused_snapshots_in_dirs(
-            removed_snaps,
-            JOURNAL_SNAPSHOTS_DIR,
-            "/api/storage/journal/snapshots/",
-            _all_journal_scan_dirs(ignore_journal_id=jid, ignore_entry_id=eid),
-        )
+        _prune_unused_snapshots(removed_snaps, journal=True)
         return normalized
 
 
 def delete_journal_entry(entry_id: str, *, journal_id: str | None = None) -> bool:
     """Delete a trade journal entry from the selected journal."""
-    with _lock:
+    with _lock, _db.transaction():
         jid = _resolve_journal_id(journal_id)
-        book_dir = _journal_book_dir(jid)
-        eid = _sanitize_note_id(entry_id)
-        if not eid:
+        row = _db.run("SELECT html FROM trades WHERE journal=? AND id=?", (jid, entry_id)).fetchone()
+        if not row:
             return False
-        items = _read_journal_index(jid)
-        filtered = [item for item in items if not isinstance(item, dict) or item.get("id") != eid]
-        deleted = len(filtered) != len(items)
-        if deleted:
-            _write_journal_index(filtered, jid)
-            _touch_journal_updated(jid)
-        entry_path = book_dir / f"{eid}.json"
-        old_snaps: set[str] = set()
-        if entry_path.exists():
-            old_body = _read_json(entry_path, {})
-            if isinstance(old_body, dict):
-                old_snaps = _extract_snapshot_filenames(
-                    str(old_body.get("content_html", "") or ""),
-                    _JOURNAL_SNAPSHOT_SRC_RE,
-                )
-            entry_path.unlink()
-            deleted = True
-        _prune_unused_snapshots_in_dirs(
-            old_snaps,
-            JOURNAL_SNAPSHOTS_DIR,
-            "/api/storage/journal/snapshots/",
-            _all_journal_scan_dirs(ignore_journal_id=jid, ignore_entry_id=eid),
-        )
-        return deleted
+        _db.run("DELETE FROM trades WHERE journal=? AND id=?", (jid, entry_id))
+        _touch_journal_updated(jid)
+        _prune_unused_snapshots(_extract_snapshot_filenames(row[0], _JOURNAL_SNAPSHOT_SRC_RE), journal=True)
+        return True
 
 
 def save_journal_snapshot(image_data_url: str) -> dict[str, Any]:
@@ -2615,13 +2304,8 @@ def delete_journal_snapshot(filename: str) -> bool:
     clean = str(filename or "").strip()
     if not _SNAPSHOT_FILENAME_RE.match(clean):
         return False
-    with _lock:
-        scan_dirs = tuple(d for d, _, _ in _all_journal_scan_dirs())
-        if _is_snapshot_referenced_in_dirs(
-            clean,
-            "/api/storage/journal/snapshots/",
-            scan_dirs,
-        ):
+    with _lock, _db.transaction():
+        if _snapshot_used(clean, journal=True):
             return False
         path = get_journal_snapshot_path(clean)
         if not path:
@@ -2688,7 +2372,7 @@ def _normalize_account_config(raw: Any, key: str) -> dict[str, Any]:
 
 def bind_journal_terminal(journal_id: str, path: str, account_key: str) -> dict[str, Any]:
     """One-time binding. The caller verifies the live terminal before this atomic check."""
-    with _lock:
+    with _lock, _db.transaction():
         jid = _resolve_journal_id(journal_id)
         settings = get_journal_settings(jid)
         if settings["mt5_binding"]:
@@ -2704,7 +2388,7 @@ def bind_journal_terminal(journal_id: str, path: str, account_key: str) -> dict[
             raise ValueError(f"This journal already uses account {next(iter(used))}. Choose its terminal.")
         settings["mt5_binding"] = {"path": path, "account_key": account_key}
         settings["last_account_key"] = account_key
-        _write_json(_journal_settings_file(jid), settings)
+        _db.put("settings:" + jid, settings)
         return settings
 
 
@@ -2716,10 +2400,9 @@ def _require_journal_terminal(settings: dict[str, Any], path: str, account_key: 
 
 
 def get_journal_settings(journal_id: str | None = None) -> dict[str, Any]:
-    with _lock:
+    with _lock, _db.transaction():
         jid = _resolve_journal_id(journal_id)
-        raw = _read_json(
-            _journal_settings_file(jid),
+        raw = _db.get("settings:" + jid,
             {
                 "last_account_key": "",
                 "accounts": {},
@@ -2761,7 +2444,7 @@ def save_journal_settings(
     journal_timezone: str | None = None,
     journal_id: str | None = None,
 ) -> dict[str, Any]:
-    with _lock:
+    with _lock, _db.transaction():
         jid = _resolve_journal_id(journal_id)
         current = get_journal_settings(jid)
         accounts = dict(current["accounts"])
@@ -2804,7 +2487,7 @@ def save_journal_settings(
             "custom_field_defs": next_defs,
             "journal_timezone": next_tz,
         }
-        _write_json(_journal_settings_file(jid), payload)
+        _db.put("settings:" + jid, payload)
         return payload
 
 
@@ -2813,13 +2496,18 @@ def recalculate_journal_pips(journal_id: str, sizes: dict[str, float | None], *,
                              visible: bool | None = None, preview: bool = False) -> dict[str, Any]:
     """Apply exact broker-symbol sizes to current prices under the journal lock."""
     for key, size in [*sizes.items(), *(overrides or {}).items()]:
-        if not key.strip() or len(key) > 64 or (size is not None and not 1e-10 <= size <= 1e10):
+        if not isinstance(key, str) or not key.strip() or len(key) > 64 or (
+            size is not None and (
+                isinstance(size, bool) or not isinstance(size, (int, float))
+                or not math.isfinite(size) or not 1e-10 <= size <= 1e10
+            )
+        ):
             raise ValueError("Invalid pip rule")
-    with _lock:
+    with _lock, _db.transaction():
         jid = _resolve_journal_id(journal_id)
         settings = get_journal_settings(jid)
         binding = settings.get("mt5_binding")
-        items = _read_journal_index(jid)
+        items = _db.trades(jid)
         changes = []
         for row in items:
             symbol = row.get("symbol", "")
@@ -2832,21 +2520,17 @@ def recalculate_journal_pips(journal_id: str, sizes: dict[str, float | None], *,
             eid = _sanitize_note_id(row.get("id"))
             if not eid:
                 continue
-            path = _journal_book_dir(jid) / f"{eid}.json"
-            body = _read_json(path, None)
-            if not body or body.get("symbol") != symbol or body.get("pip_manual"):
-                continue
             size = sizes[symbol]
-            entry, exit_price = body.get("entry_price"), body.get("exit_price")
+            entry, exit_price = row.get("entry_price"), row.get("exit_price")
             pips = None
-            if size and entry is not None and exit_price is not None and body.get("side") in ("BUY", "SELL"):
+            if size and entry is not None and exit_price is not None and row.get("side") in ("BUY", "SELL"):
                 move = Decimal(str(exit_price)) - Decimal(str(entry))
-                if body["side"] == "SELL":
+                if row["side"] == "SELL":
                     move = -move
                 pips = float((move / Decimal(str(size))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
-            if body.get("pips") != pips or row.get("pips") != pips:
-                row["pips"] = body["pips"] = pips
-                changes.append((path, body))
+            if row.get("pips") != pips:
+                row["pips"] = pips
+                changes.append(row)
         if overrides is not None:
             settings["pip_overrides"] = overrides
         if visible is not None:
@@ -2855,17 +2539,16 @@ def recalculate_journal_pips(journal_id: str, sizes: dict[str, float | None], *,
         if not preview:
             if overrides is not None or visible is not None:
                 # Keep the original account and field metadata byte-for-value, including legacy keys.
-                settings_file = _journal_settings_file(jid)
-                raw = _read_json(settings_file, {})
+                raw = _db.get("settings:" + jid, {})
                 if overrides is not None:
                     raw["pip_overrides"] = overrides
                 if visible is not None:
                     raw["hidden_builtin_fields"] = settings["hidden_builtin_fields"]
-                _write_json(settings_file, raw)
-            for path, body in changes:
-                _write_json(path, body)
+                _db.put("settings:" + jid, raw)
+            for body in changes:
+                _db.save_trade(jid, body)
             if changes:
-                _write_journal_index(items, jid)
+                _touch_journal_updated(jid)
         return {"updated": len(changes), "settings": settings}
 
 
@@ -2894,37 +2577,27 @@ def bulk_sync_mt5_journal_entries(
     *,
     terminal_path: str = "",
     prune_stale_open: bool = False,
+    cashflows=None, equity=None, known_revision=None,
     journal_id: str | None = None,
 ) -> dict[str, Any]:
     """Atomically upsert MT5 trades for an account while preserving user notes, ratings, and tags."""
-    with _lock:
+    with _lock, _db.transaction():
         jid = _resolve_journal_id(journal_id)
-        book_dir = _journal_book_dir(jid)
-        book_dir.mkdir(parents=True, exist_ok=True)
         clean_acct = str(account_key or "").strip()[:160]
         _require_journal_terminal(get_journal_settings(jid), terminal_path, clean_acct)
         if any(tr.get("account_key") and tr["account_key"] != clean_acct for tr in trades):
             raise ValueError("Trade account differs from the journal account.")
 
         now_ms = int(time.time() * 1000)
-        items = _read_journal_index(jid)
 
+        _save_account_history(jid, clean_acct, cashflows, [equity] if equity else [])
         # Load full bodies indexed by id and source_trade_id for this account.
         by_id: dict[str, dict[str, Any]] = {}
         by_source_id: dict[str, dict[str, Any]] = {}
         open_by_pos_id: dict[int, dict[str, Any]] = {}
 
-        for meta in items:
-            if not isinstance(meta, dict):
-                continue
-            eid = _sanitize_note_id(meta.get("id"))
-            if not eid:
-                continue
-            epath = book_dir / f"{eid}.json"
-            body = _read_json(epath, {})
-            if not isinstance(body, dict):
-                body = {}
-            full = _normalize_journal_record({**meta, **body}, eid)
+        for full in _db.trades(jid):
+            eid = full["id"]
             by_id[eid] = full
             if full.get("source") == "mt5" and full.get("account_key") == clean_acct and full.get("source_trade_id"):
                 sid = full["source_trade_id"]
@@ -3062,7 +2735,7 @@ def bulk_sync_mt5_journal_entries(
                 comparable_new = {k: v for k, v in normalized.items() if k != "updated_at"}
                 if comparable_old != comparable_new:
                     normalized["updated_at"] = now_ms
-                    _write_json(book_dir / f"{normalized['id']}.json", normalized)
+                    _db.save_trade(jid, normalized)
                     by_id[normalized["id"]] = normalized
                     by_source_id[src_id] = normalized
                     updated_count += 1
@@ -3079,7 +2752,7 @@ def bulk_sync_mt5_journal_entries(
                     },
                     new_id,
                 )
-                _write_json(book_dir / f"{new_id}.json", normalized)
+                _db.save_trade(jid, normalized)
                 by_id[new_id] = normalized
                 by_source_id[src_id] = normalized
                 created_count += 1
@@ -3096,20 +2769,93 @@ def bulk_sync_mt5_journal_entries(
                 ):
                     pruned = True
                     by_id.pop(eid, None)
-                    ep = book_dir / f"{eid}.json"
-                    if ep.exists():
-                        try:
-                            ep.unlink()
-                        except OSError:
-                            pass
+                    _db.run("DELETE FROM trades WHERE journal=? AND id=?", (jid, eid))
 
-        all_entries = sorted(
-            by_id.values(),
-            key=lambda e: (e.get("traded_at", 0), e.get("updated_at", 0)),
-            reverse=True,
-        )
         if created_count or updated_count or pruned:
-            _write_journal_index([_journal_meta_from_full(e) for e in all_entries], jid)
             _touch_journal_updated(jid, now_ms)
 
-        return {"entries": all_entries, "created": created_count, "updated": updated_count}
+        report = _dashboard_snapshot(jid)
+        unchanged = report["revision"] == known_revision
+        entries = [] if unchanged else sorted(
+            by_id.values(), key=lambda e: (e["traded_at"], e["updated_at"]), reverse=True)
+        return {**report, "entries": entries, "unchanged": unchanged,
+                "created": created_count, "updated": updated_count}
+
+
+@lru_cache(maxsize=16)
+def _dashboard_totals(jid, revision, account, start, end):
+    # Revisions change on every trade mutation. Only compact totals are cached.
+    cursor = _db.run(DASHBOARD_SQL, dict(journal=jid, account=account, start=start, end=end))
+    return dict(zip((column[0] for column in cursor.description), cursor.fetchone()))
+
+
+def _dashboard_snapshot(jid):
+    settings = _db.get("settings:" + jid, {})
+    account = (settings.get("mt5_binding") or {}).get("account_key") or settings.get("last_account_key") or ""
+    cfg = settings.get("accounts", {}).get(account, {}) if account else {}
+    start = cfg.get("start_date_ms")
+    end = cfg.get("end_date_ms") if start is not None and cfg.get("end_mode") == "custom" else None
+    # Include all ties at the start instant. The client handles any finer
+    # per-ticket boundary if its selected row count differs.
+    if start is not None and cfg.get("start_entry_id") and cfg.get("start_entry_time_ms") is not None:
+        start = max(start, cfg["start_entry_time_ms"])
+    revision = _db.get("revision:" + jid, "initial")
+    totals = _dashboard_totals(jid, revision, account, start, end)
+    return {"revision": revision, "summary": {**totals, "account": account, "start": start, "end": end}}
+
+
+def _save_account_history(jid, account, cashflows=None, points=()):
+    if cashflows is not None:
+        if any(_opt_float(op.get("amount")) is None or _opt_int(op.get("time_ms")) is None
+               for op in cashflows):
+            raise ValueError("Invalid cash flow")
+        signature = hashlib.sha256(encode([account, cashflows]).encode()).hexdigest()
+        if signature != _db.get("flows:" + jid):
+            _db.run("DELETE FROM cashflows WHERE journal=? AND account=?", (jid, account))
+            _db.local.connection.executemany("INSERT INTO cashflows VALUES(?,?,?,?)",
+                ((jid, account, i, encode(op)) for i, op in enumerate(cashflows)))
+            _db.put("flows:" + jid, signature)
+    for point in points:
+        ts, val = _opt_int(point.get("time")), _opt_float(point.get("val"))
+        if ts is None or val is None:
+            raise ValueError("Invalid equity reading")
+        _db.run("""INSERT INTO equity VALUES(?,?,?,?,?) ON CONFLICT(journal,account,minute)
+                   DO UPDATE SET time=excluded.time,val=excluded.val WHERE excluded.time>=time""",
+                (jid, account, ts // 60000, ts, val))
+    if points:
+        _db.run("""DELETE FROM equity WHERE rowid IN
+                   (SELECT rowid FROM equity WHERE journal=? AND account=? ORDER BY minute DESC LIMIT -1 OFFSET 10000)""",
+                (jid, account))
+
+
+def save_review(journal_id, review):
+    with _lock, _db.transaction():
+        jid = _resolve_journal_id(journal_id)
+        _db.put("review:" + jid, review)
+
+
+def journal_data(journal_id, known_revision=None, **filters):
+    with _lock, _db.transaction():
+        jid = _resolve_journal_id(journal_id)
+        if any(filters.get(k) is not None for k in ("start", "end", "symbol")):
+            return {"entries": _db.trades(jid, **filters)}
+        if filters.get("offset"):
+            return {"entries": _db.trades(jid, **filters), "revision": _db.get("revision:" + jid, "initial")}
+        result = _dashboard_snapshot(jid)
+        result["unchanged"] = known_revision == result["revision"]
+        result["entries"] = [] if result["unchanged"] else _db.trades(jid, **filters)
+        if filters.get("limit"):
+            result["total"] = _journal_entry_count(jid)
+        result["review"] = _db.get("review:" + jid)
+        settings = _db.get("settings:" + jid, {})
+        account = (settings.get("mt5_binding") or {}).get("account_key") or settings.get("last_account_key") or ""
+        if account:
+            points = [dict(time=ts, val=val, kind="MT5") for ts, val in _db.run(
+                "SELECT time,val FROM equity WHERE journal=? AND account=? ORDER BY minute", (jid, account))]
+            if points:
+                result["equity"] = {"account": account, "points": points}
+            ops = [json.loads(row[0]) for row in _db.run(
+                "SELECT payload FROM cashflows WHERE journal=? AND account=? ORDER BY ordinal", (jid, account))]
+            if ops or _db.get("flows:" + jid):
+                result["cashflows"] = {account: ops}
+        return result

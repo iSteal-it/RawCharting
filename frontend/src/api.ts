@@ -729,7 +729,7 @@ const pendingRequests = new Map<string, Promise<unknown>>();
 function orderedFetch<T>(url: string, init?: RequestInit, key = url): Promise<T> {
   const previous = pendingRequests.get(key);
   const send = () => jsonFetch<T>(url, init);
-  if (key === url && init?.method !== 'POST') return previous ? previous.then(send) : send();
+  if (key === url && init?.method !== 'POST') return previous ? previous.then(send, send) : send();
   const request = previous ? previous.then(send, send) : send();
   pendingRequests.set(key, request);
   const clear = () => {
@@ -738,6 +738,26 @@ function orderedFetch<T>(url: string, init?: RequestInit, key = url): Promise<T>
   void request.then(clear, clear);
   return request;
 }
+
+export type JournalSummary = {
+  account: string; start: number | null; end: number | null;
+  totalEntries: number; openCount: number; plannedCount: number;
+  winCount: number; lossCount: number; breakevenCount: number;
+  netPnl: number; grossProfit: number; grossLoss: number;
+  totalCommission: number; totalSwap: number; totalFees: number;
+  totalLots: number; lotsCount: number; rrSum: number; rrCount: number;
+  winRrSum: number; winRrCount: number; lossRrSum: number; lossRrCount: number;
+  holdSum: number; holdCount: number; winHoldSum: number; winHoldCount: number;
+  lossHoldSum: number; lossHoldCount: number; ratingSum: number; ratingCount: number;
+  todosTotalAll: number; todosDoneAll: number;
+  winRatePct: number | null; lossRatePct: number | null;
+  profitFactor: number | null; avgPnl: number | null;
+};
+
+export type JournalTotals = { revision?: string; summary?: JournalSummary };
+export type JournalSnapshot = JournalTotals & {
+  entries: JournalEntry[]; unchanged?: boolean;
+};
 
 export const api = {
   getStatus: (reset = false) =>
@@ -1019,8 +1039,11 @@ export const api = {
     journal_id?: string;
     trades: JournalEntrySavePayload[];
     prune_stale_open?: boolean;
+    cashflows?: Mt5BalanceOperation[];
+    equity?: {time:number; val:number};
+    known_revision?: string;
   }) =>
-    orderedFetch<{ entries: JournalEntry[]; created: number; updated: number }>(
+    orderedFetch<JournalSnapshot & { created: number; updated: number }>(
       '/api/storage/journal/sync-mt5',
       {
         method: 'POST',
@@ -1029,26 +1052,44 @@ export const api = {
       `journal:${payload.journal_id ?? ''}`,
     ),
 
-  getJournalEntries: (journalId?: string) =>
-    orderedFetch<{ entries: JournalEntry[] }>(
-      journalId
-        ? `/api/storage/journal?journal_id=${encodeURIComponent(journalId)}`
-        : '/api/storage/journal',
-      { cache: 'no-store' },
-      `journal:${journalId ?? ''}`,
-    ),
+  getJournalEntries: async (journalId?: string, revision?: string) => {
+    type Page = JournalSnapshot & {
+      total?: number; review?: object | null;
+      equity?: object; cashflows?: Record<string, Mt5BalanceOperation[]>;
+    };
+    const load = (offset?: number) => {
+      const params = new URLSearchParams();
+      if (journalId) params.set('journal_id', journalId);
+      if (offset === 0 && revision) params.set('known_revision', revision);
+      if (offset !== undefined) {
+        params.set('limit', '1000');
+        params.set('offset', String(offset));
+      }
+      return orderedFetch<Page>('/api/storage/journal?' + params, {cache: 'no-store'}, `journal:${journalId ?? ''}`);
+    };
+    // Analytics and exports need a consistent set. Never merge pages from different revisions.
+    const first = await load(0);
+    if (first.unchanged) return first;
+    while (first.total !== undefined && first.entries.length < first.total) {
+      const page = await load(first.entries.length);
+      if (!page.entries.length || page.revision !== first.revision) return load();
+      first.entries.push(...page.entries);
+    }
+    return first;
+  },
 
-  saveJournalEntry: (payload: JournalEntrySavePayload & { journal_id?: string; terminal_path?: string }, keepalive = false) =>
-    orderedFetch<JournalEntry>('/api/storage/journal', {
+  saveJournalEntry: (payload: JournalEntrySavePayload & { journal_id?: string; terminal_path?: string; known_revision?: string }, keepalive = false) =>
+    orderedFetch<JournalEntry & JournalTotals>('/api/storage/journal', {
       method: 'POST',
       body: JSON.stringify(payload),
       keepalive,
     }, `journal:${payload.journal_id ?? ''}`),
 
-  deleteJournalEntry: (id: string, journalId?: string) =>
-    orderedFetch<{ deleted: boolean; id: string }>(
+  deleteJournalEntry: (id: string, journalId?: string, revision?: string) =>
+    orderedFetch<JournalTotals & { deleted: boolean; id: string }>(
       journalId
-        ? `/api/storage/journal/${encodeURIComponent(id)}?journal_id=${encodeURIComponent(journalId)}`
+        ? `/api/storage/journal/${encodeURIComponent(id)}?journal_id=${encodeURIComponent(journalId)}` +
+          (revision ? `&known_revision=${encodeURIComponent(revision)}` : '')
         : `/api/storage/journal/${encodeURIComponent(id)}`,
       { method: 'DELETE' },
       `journal:${journalId ?? ''}`,

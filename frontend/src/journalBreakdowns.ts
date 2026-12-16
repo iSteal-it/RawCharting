@@ -1,3 +1,4 @@
+import { profileKey } from './profileStorage';
 import { createPager, pageRange } from './journalPager';
 import './journalBreakdowns.css';
 import { formatHoldDuration, formatJournalPnl, type JournalAnalytics, type JournalGroupStat } from './journalStore';
@@ -23,7 +24,7 @@ function defaults(): Preferences {
 }
 
 function preferenceKey(compact: boolean, journalId: string) {
-  return 'rawcharting.breakdowns.v1.' + (compact ? 'panel.' : 'page.') + journalId;
+  return profileKey('rawcharting.breakdowns.v1.' + (compact ? 'panel.' : 'page.') + journalId);
 }
 
 function loadPreferences(key: string): Preferences {

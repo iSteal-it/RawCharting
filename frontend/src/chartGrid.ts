@@ -1,3 +1,4 @@
+import { profileKey } from './profileStorage';
 import { Vela, DARK_THEME, LIGHT_THEME } from '@luxalgo/vela';
 import { ensureUIHost } from '@luxalgo/vela/ui';
 import { ChartContextMenu } from '@luxalgo/vela/widget';
@@ -144,7 +145,7 @@ export function initGrid(primary:Vela, primaryLine:OhlcStatuslineHandle, current
     saved = cells.slice(1).map(c=>({symbol:c.symbol,tf:c.tf}));
     try { localStorage.setItem(key, JSON.stringify({cells:saved,sync:checks.map(c=>c.checked),independent:[...independent]})); } catch {}
   }
-  const privateKey=(c:Cell)=>'rawcharting.grid.drawings.v1.'+c.slot+'.'+c.symbol;
+  const privateKey=(c:Cell)=>profileKey('rawcharting.grid.drawings.v1.'+c.slot+'.'+c.symbol);
   const sharedKey=(symbol:string)=>'shared:'+symbol;
   const docs=new Map<string,DrawingDoc>();
   const pending=new Set<string>();
@@ -357,7 +358,9 @@ export function initGrid(primary:Vela, primaryLine:OhlcStatuslineHandle, current
           c.ready=true;
           if (c.root.dataset.status==='Loading…') c.root.dataset.status='';
           mirror(); align(main);
-        }).catch(()=>{c.root.dataset.status='Unavailable';});
+        }).catch(()=>{
+          if (c.state === state && cells.includes(c)) c.root.dataset.status='Unavailable';
+        });
       }
     }
   }

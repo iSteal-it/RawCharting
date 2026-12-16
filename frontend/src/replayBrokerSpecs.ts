@@ -450,7 +450,7 @@ export function resolveInstrumentSpec(
   const marginCurrency = (live.currency_margin || base.marginCurrency).toUpperCase();
 
   let assetClass = base.assetClass;
-  if (calcMode === 0 || pathLower.includes('forex') || pathLower.includes('fx')) {
+  if (calcMode === 0 || calcMode === 5 || pathLower.includes('forex') || pathLower.includes('fx')) {
     assetClass = 'forex';
   } else if (pathLower.includes('crypto')) {
     assetClass = 'crypto';
@@ -461,7 +461,8 @@ export function resolveInstrumentSpec(
   } else if (pathLower.includes('energ')) {
     assetClass = 'energy';
   } else if (
-    calcMode === 5 ||
+    calcMode === 32 ||
+    calcMode === 38 ||
     pathLower.includes('stock') ||
     pathLower.includes('share') ||
     pathLower.includes('equit') ||
@@ -689,11 +690,11 @@ export function expectedNy17OffsetMs(utcMs: number = Date.now()): number {
   const year = dt.getUTCFullYear();
   const mar1 = Date.UTC(year, 2, 1, 0, 0, 0);
   const mar1Day = new Date(mar1).getUTCDay();
-  const dstStart = Date.UTC(year, 2, 1 + ((6 - mar1Day + 7) % 7) + 7, 7, 0, 0);
+  const dstStart = Date.UTC(year, 2, 1 + ((7 - mar1Day) % 7) + 7, 7, 0, 0);
 
   const nov1 = Date.UTC(year, 10, 1, 0, 0, 0);
   const nov1Day = new Date(nov1).getUTCDay();
-  const dstEnd = Date.UTC(year, 10, 1 + ((6 - nov1Day + 7) % 7), 6, 0, 0);
+  const dstEnd = Date.UTC(year, 10, 1 + ((7 - nov1Day) % 7), 6, 0, 0);
 
   return (utcMs >= dstStart && utcMs < dstEnd ? 3 : 2) * 3_600_000;
 }

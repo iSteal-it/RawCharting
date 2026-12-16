@@ -1,7 +1,8 @@
+import { saveReview, profileKey } from './profileStorage';
 import { createPager, pageRange, TRADE_PAGE_SIZE } from './journalPager';
 import type { JournalEntry, JournalCustomFieldDef } from './api';
 import { computeJournalAnalytics, formatJournalPnl, getJournalEntryEffectiveTime, toLocalDateKey, type JournalStore } from './journalStore';
-import { matchesTrade, readReview, reviewFields, reviewKey, reviewValue, type Filter } from './journalReview';
+import { matchesTrade, readReview, reviewFields, reviewValue, type Filter } from './journalReview';
 import { backupBook, restoreBook, mt4Archive, type Archive } from './journalArchive';
 import { replayBars, replayFrames, showTradeReplay, type ReplayFrame } from './journalReplay';
 import type { Candle } from './journalReview';
@@ -81,7 +82,7 @@ export function initReviewTools(store: JournalStore, rowsForAccount: () => Journ
     };
     function save() {
       guard();
-      localStorage.setItem(reviewKey(jid), JSON.stringify(prefs));
+      saveReview(jid, prefs);
       status.textContent = 'Saved for this journal on this browser.';
       redraw();
     }
@@ -172,7 +173,9 @@ export function initReviewTools(store: JournalStore, rowsForAccount: () => Journ
           matches = choices.filter(v => v.toLowerCase().includes(text));
           draw(0);
         };
-        draw(Math.floor(choices.indexOf(values[k]) / TRADE_PAGE_SIZE), values[k]);
+        const val = values[k];
+        const idx = val ? choices.indexOf(val) : -1;
+        draw(idx >= 0 ? Math.floor(idx / TRADE_PAGE_SIZE) : 0, idx >= 0 ? val : '');
       };
       for (const key of ['symbol','side','status','session','emotion','timeframe','reason','source'] as const)
         add(key,key[0].toUpperCase()+key.slice(1),rows.map(e=>e[key] || ''));
@@ -334,7 +337,7 @@ export function initReviewTools(store: JournalStore, rowsForAccount: () => Journ
             guard();
             const latest = readReview(jid);
             latest.notes[noteKey] = notes.value;
-            localStorage.setItem(reviewKey(jid), JSON.stringify(latest));
+            saveReview(jid, latest);
             Object.assign(prefs, latest);
             status.textContent = 'Review saved on this browser.';
           } catch { status.textContent = 'Review could not be saved. Copy your text before closing.'; }
@@ -495,7 +498,7 @@ export function initReviewTools(store: JournalStore, rowsForAccount: () => Journ
         body.append(el('h3','MT5 reconciliation'),el('p',excluded+' manual or practice entries excluded from broker analytics.'));
         let check: { accountKey?: string; at?: number; fromMs?: number; toMs?: number; deals?: [string, number][] } | null = null;
         try {
-          check = JSON.parse(localStorage.getItem('rawcharting.journal.audit.' + jid) || 'null');
+          check = JSON.parse(localStorage.getItem(profileKey('rawcharting.journal.audit.' + jid)) || 'null');
         } catch {
           check = null;
         }

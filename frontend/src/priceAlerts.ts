@@ -1,14 +1,15 @@
+import { profileKey } from './profileStorage';
 import type { RawChartingLiveBridge } from './rawChartingProvider';
 import { AlertEngine, modes, validAlert, type PriceAlert } from './priceAlertEngine';
 import './priceAlerts.css';
 import { createAlertMarkers } from './priceAlertMarkers';
 
-const key = 'rawcharting.priceAlerts.v1';
+const key = profileKey('rawcharting.priceAlerts.v1');
 const pageSize = 40;
 const el = (id: string) => document.getElementById('pa-' + id)!;
 const button = (id: string) => el(id) as HTMLButtonElement;
 
-const soundKey = 'rawcharting.alertSound.v1';
+const soundKey = profileKey('rawcharting.alertSound.v1');
 // Each note is [start in seconds, frequency in Hz, decay rate].
 const sounds: Record<string, [number, number, number][]> = {
   'Classic': [[0, 740, 6], [0.18, 988, 6]],

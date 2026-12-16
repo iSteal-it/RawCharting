@@ -74,6 +74,8 @@ class LiveHub:
             )
             if self._task is None or self._task.done():
                 self._task = asyncio.create_task(self._poll_loop())
+            else:
+                self._wake_event.set()
             return cid
 
     async def unregister(self, cid: int) -> None:
@@ -99,12 +101,12 @@ class LiveHub:
             sub = self._clients.get(cid)
             if sub is None:
                 return
-            if symbol is not None and symbol.strip():
+            if isinstance(symbol, str) and symbol.strip():
                 next_sym = symbol.strip()
                 if next_sym != sub.symbol:
                     should_wake = True
                 sub.symbol = next_sym
-            if tf is not None and tf.strip():
+            if isinstance(tf, str) and tf.strip():
                 next_tf = tf.strip()
                 if next_tf != sub.tf:
                     should_wake = True
@@ -143,6 +145,7 @@ class LiveHub:
         try:
             while True:
                 async with self._lock:
+                    self._wake_event.clear()
                     clients_snapshot = list(self._clients.items())
 
                 if not clients_snapshot:
@@ -262,7 +265,6 @@ class LiveHub:
                 # 1s cadence while any client tab is visible; relax to 4s when backgrounded.
                 any_visible = any(sub.tab_visible for _, sub in clients_snapshot)
                 cadence = 1.0 if any_visible or alert_symbols or demo_symbols else 4.0
-                self._wake_event.clear()
                 try:
                     await asyncio.wait_for(self._wake_event.wait(), timeout=cadence)
                 except asyncio.TimeoutError:
@@ -276,7 +278,7 @@ hub = LiveHub()
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    ensure_data_dirs()
+    _app.state.profile_namespace = storage.initialize_database()
     _app.state.journal_pool = ProcessPoolExecutor(max_workers=1)
     _app.state.trade_pool = ProcessPoolExecutor(max_workers=1)
     _app.state.management = None
@@ -291,6 +293,7 @@ async def lifespan(_app: FastAPI):
                 await news_prewarm_task
             except asyncio.CancelledError:
                 pass
+        await updater.stop()
         _app.state.journal_pool.shutdown(wait=False, cancel_futures=True)
         if _app.state.management:
             _app.state.management.cancel()
@@ -406,6 +409,7 @@ class JournalSetActiveRequest(BaseModel):
 
 
 class JournalEntrySaveRequest(BaseModel):
+    known_revision: str | None = None
     terminal_path: str | None = None
     id: str | None = None
     journal_id: str | None = None
@@ -428,7 +432,7 @@ class JournalEntrySaveRequest(BaseModel):
     fee: float | None = None
     pips: float | None = None
     pip_rule: str = ""
-    pip_manual: bool = False
+    pip_manual: bool | None = None
     reason: str = ""
     open_time: int | None = None
     close_time: int | None = None
@@ -476,6 +480,9 @@ class JournalMt5SyncRequest(BaseModel):
     journal_id: str | None = None
     trades: list[dict[str, Any]] = Field(default_factory=list)
     prune_stale_open: bool = False
+    cashflows: list[dict] | None = None
+    equity: dict | None = None
+    known_revision: str | None = None
 
 
 class AISettingsRequest(BaseModel):
@@ -857,6 +864,24 @@ async def delete_indicator(indicator_id: str):
 # ---------------- User Notes Endpoints (Local User Storage) ----------------
 
 
+@app.get("/api/storage/profile.js")
+def browser_profile():
+    namespace = json.dumps(app.state.profile_namespace)
+    return Response(f"window.rawChartingNamespace={namespace};", media_type="application/javascript",
+                    headers={"Cache-Control": "no-store"})
+
+
+@app.put("/api/storage/journal/review")
+def save_journal_review(journal_id: str, review: dict):
+    if not journal_id.strip():
+        raise HTTPException(status_code=400, detail="Select a journal.")
+    try:
+        storage.save_review(journal_id, review)
+        return {"saved": True}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
 @app.get("/api/storage/notes")
 def get_notes(summary: bool = False, ids: str = "", search: str = ""):
     if ids:
@@ -981,6 +1006,16 @@ def _require_journal_settings(journal_id: str | None) -> dict:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
+def _journal_value_error(exc: ValueError) -> HTTPException:
+    msg = str(exc)
+    low = msg.lower()
+    if "not found" in low:
+        return HTTPException(status_code=404, detail=msg)
+    if any(tok in low for tok in ("locked", "uses account", "already uses", "mixed", "differs", "changed", "revision")):
+        return HTTPException(status_code=409, detail=msg)
+    return HTTPException(status_code=400, detail=msg)
+
+
 @app.get("/api/storage/journal/settings")
 async def get_journal_settings(journal_id: str | None = Query(default=None)):
     return _require_journal_settings(journal_id)
@@ -1001,20 +1036,24 @@ async def save_journal_settings(
             journal_id=req.journal_id or journal_id,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
+        raise _journal_value_error(exc)
 
 
 @app.post("/api/storage/journal/pips")
 async def recalculate_pips(req: JournalPipRequest):
+    if not req.journal_id.strip():
+        raise HTTPException(status_code=400, detail="Select a journal.")
     try:
         return storage.recalculate_journal_pips(req.journal_id, req.sizes,
                                                 overrides=req.overrides, visible=req.visible)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise _journal_value_error(exc)
 
 
 @app.post("/api/storage/journal/terminal")
 async def bind_journal_terminal(req: JournalTerminalRequest):
+    if not req.journal_id.strip():
+        raise HTTPException(status_code=400, detail="Select a journal.")
     status = await _journal_read(req.path)
     login, server = status.get("account_login"), status.get("server")
     if not status["connected"] or not login or not server or f"{login}|{server}" != req.account_key:
@@ -1022,7 +1061,7 @@ async def bind_journal_terminal(req: JournalTerminalRequest):
     try:
         return storage.bind_journal_terminal(req.journal_id, status["active_terminal_path"], req.account_key)
     except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
+        raise _journal_value_error(exc)
 
 
 @app.get("/api/storage/journal/equity")
@@ -1059,6 +1098,8 @@ async def journal_equity(journal_id: str, account: str):
 
 @app.get("/api/storage/journal/replay")
 async def journal_replay(journal_id: str, entry_id: str, timeframe: str = "1m"):
+    if not journal_id.strip():
+        raise HTTPException(400, "Select a journal.")
     if timeframe not in ("1m", "5m", "15m", "30m", "1h", "4h", "1D"):
         raise HTTPException(400, "Unsupported replay timeframe.")
     settings = _require_journal_settings(journal_id)
@@ -1091,16 +1132,20 @@ def sync_mt5_journal(
             req.trades,
             terminal_path=req.terminal_path,
             prune_stale_open=req.prune_stale_open,
+            cashflows=req.cashflows, equity=req.equity, known_revision=req.known_revision,
             journal_id=req.journal_id or journal_id,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
+        raise _journal_value_error(exc)
 
 
 @app.get("/api/storage/journal")
-def get_journal_entries(journal_id: str | None = Query(default=None)):
+def get_journal_entries(journal_id: str | None = None, limit: int | None = Query(None, ge=1, le=2000),
+                        offset: int = Query(0, ge=0), symbol: str | None = None,
+                        start: int | None = None, end: int | None = None, known_revision: str | None = None):
     try:
-        return {"entries": storage.list_journal_entries(journal_id=journal_id)}
+        return storage.journal_data(journal_id, known_revision=known_revision, limit=limit, offset=offset,
+                                    symbol=symbol, start=start, end=end)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
 
@@ -1111,11 +1156,13 @@ def save_journal_entry(
     journal_id: str | None = Query(default=None),
 ):
     payload = req.model_dump()
+    if payload.get("pip_manual") is None:
+        payload.pop("pip_manual", None)
     target_jid = payload.pop("journal_id", None) or journal_id
     try:
-        return storage.save_journal_entry(payload, journal_id=target_jid)
+        return storage.edit_journal(target_jid, payload.pop("known_revision", None), payload=payload)
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
+        raise _journal_value_error(exc)
 
 
 @app.post("/api/storage/journal/snapshots")
@@ -1141,17 +1188,11 @@ async def delete_journal_snapshot(filename: str):
 
 
 @app.delete("/api/storage/journal/{entry_id}")
-async def delete_journal_entry(
-    entry_id: str,
-    journal_id: str | None = Query(default=None),
-):
+def delete_journal_entry(entry_id: str, journal_id: str | None = None, known_revision: str | None = None):
     try:
-        deleted = storage.delete_journal_entry(entry_id, journal_id=journal_id)
+        return storage.edit_journal(journal_id, known_revision, delete_id=entry_id)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
-    if not deleted:
-        raise HTTPException(status_code=404, detail="Journal entry not found")
-    return {"deleted": True, "id": entry_id}
 
 
 # ---------------- AI Assistant Endpoints ----------------
@@ -1465,6 +1506,8 @@ async def ws_live(
                 msg = json.loads(raw)
             except json.JSONDecodeError:
                 continue
+            if not isinstance(msg, dict):
+                continue
             msg_type = msg.get("type")
             if msg_type == "subscribe":
                 await hub.update_client(
@@ -1518,7 +1561,12 @@ async def apply_update_and_restart():
     ensure_data_dirs()
     RESTART_FLAG_FILE.write_text(str(status.get("latest_version") or "update"), encoding="utf-8")
     loop = asyncio.get_running_loop()
-    loop.call_later(0.25, lambda: os.kill(os.getpid(), signal.SIGTERM))
+    def _request_shutdown() -> None:
+        if hasattr(signal, "raise_signal"):
+            signal.raise_signal(signal.SIGTERM)
+        else:
+            os.kill(os.getpid(), signal.SIGTERM)
+    loop.call_later(0.25, _request_shutdown)
     return {"ok": True, "restarting": True, "version": status.get("latest_version")}
 
 

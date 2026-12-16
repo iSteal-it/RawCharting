@@ -139,23 +139,35 @@ def apply_update_and_sync_deps(python_exe: str, npm_cmd: str | None, env: dict[s
         return
 
     print(f"[RawCharting] Updated to v{result['updated_to']}!")
+    deps_ok = True
     if result.get("requirements_changed"):
         print("[RawCharting] Installing updated Python dependencies...")
-        subprocess.run(
+        pip_res = subprocess.run(
             [python_exe, "-m", "pip", "install", "-r", str(BACKEND_DIR / "requirements.txt")],
             cwd=str(ROOT),
             env=env,
             check=False,
         )
+        if pip_res.returncode != 0:
+            deps_ok = False
+            print(f"[RawCharting] Warning: Python dependency install exited with code {pip_res.returncode}.")
 
     if not result.get("has_prebuilt_dist") and npm_cmd and (FRONTEND_DIR / "node_modules").is_dir():
         if result.get("package_lock_changed"):
             print("[RawCharting] Installing updated frontend packages...")
-            subprocess.run([npm_cmd, "install"], cwd=str(FRONTEND_DIR), env=env, check=False)
-        print("[RawCharting] Rebuilding frontend bundle...")
-        subprocess.run([npm_cmd, "run", "build"], cwd=str(FRONTEND_DIR), env=env, check=False)
+            npm_res = subprocess.run([npm_cmd, "install"], cwd=str(FRONTEND_DIR), env=env, check=False)
+            if npm_res.returncode != 0:
+                deps_ok = False
+                print(f"[RawCharting] Warning: frontend package install exited with code {npm_res.returncode}.")
+        if deps_ok:
+            print("[RawCharting] Rebuilding frontend bundle...")
+            build_res = subprocess.run([npm_cmd, "run", "build"], cwd=str(FRONTEND_DIR), env=env, check=False)
+            if build_res.returncode != 0:
+                deps_ok = False
+                print(f"[RawCharting] Warning: frontend build exited with code {build_res.returncode}.")
 
-    record_dependency_hashes(ROOT)
+    if deps_ok:
+        record_dependency_hashes(ROOT)
 
 
 def wait_for_exit_or_restart(
@@ -197,7 +209,8 @@ def main() -> int:
         apply_update_and_sync_deps(python_exe, npm_cmd, env)
 
         cfg = load_config()
-        host = str(cfg.get("backend_host") or "127.0.0.1")
+        host = str(cfg.get("backend_host") or "127.0.0.1").strip() or "127.0.0.1"
+        connect_host = "127.0.0.1" if host in ("0.0.0.0", "::") else host
         backend_port = int(cfg.get("backend_port") or 8765)
         frontend_port = int(cfg.get("frontend_port") or 5173)
 
@@ -275,20 +288,20 @@ def main() -> int:
 
             print("Waiting for servers to become ready...")
             backend_ready = wait_for_http(
-                f"http://{host}:{backend_port}/api/status",
+                f"http://{connect_host}:{backend_port}/api/status",
                 proc=backend_proc,
                 timeout_s=30.0,
             )
             if use_vite:
                 frontend_ready = wait_for_http(
-                    f"http://{host}:{frontend_port}/",
+                    f"http://{connect_host}:{frontend_port}/",
                     proc=frontend_proc,
                     timeout_s=30.0,
                 )
-                app_url = f"http://{host}:{frontend_port}"
+                app_url = f"http://{connect_host}:{frontend_port}"
             else:
                 frontend_ready = backend_ready
-                app_url = f"http://{host}:{backend_port}"
+                app_url = f"http://{connect_host}:{backend_port}"
 
             if not (backend_ready and frontend_ready):
                 print("ERROR: Backend or frontend failed to start.")

@@ -797,6 +797,7 @@ export function createMt5TradeHistoryController(
   let inFlightAbort: AbortController | null = null;
   let inFlightKey: string | null = null;
   let pendingRecheck = false;
+  let pendingForceTail = false;
   let lastViewport: { from: number; to: number } | null = null;
   let lastErrorKey = '';
 
@@ -932,6 +933,7 @@ export function createMt5TradeHistoryController(
     }
     inFlightKey = null;
     pendingRecheck = false;
+    pendingForceTail = false;
     setLoadingState(false);
   }
 
@@ -989,6 +991,7 @@ export function createMt5TradeHistoryController(
     if (inFlightAbort) {
       if (inFlightKey === key) {
         pendingRecheck = true;
+        pendingForceTail = pendingForceTail || forceTail;
         return;
       }
       cancelInFlight();
@@ -1000,10 +1003,14 @@ export function createMt5TradeHistoryController(
     setLoadingState(true);
 
     try {
+      const tailStart =
+        entry.lastOpenSyncMs > 0
+          ? Math.min(nowMs - 180_000, entry.lastOpenSyncMs - 30_000)
+          : nowMs - 180_000;
       const requestRanges: TimeInterval[] =
         gaps.length > 0
           ? gaps
-          : [[Math.max(fetchFrom, nowMs - 180_000), nowMs + 60_000]];
+          : [[Math.max(fetchFrom, tailStart), nowMs + 60_000]];
 
       for (const [gFrom, gTo] of requestRanges) {
         if (controller.signal.aborted || destroyed || !enabled) break;
@@ -1061,10 +1068,13 @@ export function createMt5TradeHistoryController(
         inFlightKey = null;
         setLoadingState(false);
         if (pendingRecheck && !destroyed && enabled) {
+          const nextForceTail = pendingForceTail;
           pendingRecheck = false;
-          void ensureVisibleWindowLoaded(false);
+          pendingForceTail = false;
+          void ensureVisibleWindowLoaded(nextForceTail);
         } else {
           pendingRecheck = false;
+          pendingForceTail = false;
         }
       }
     }

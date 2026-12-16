@@ -288,6 +288,7 @@ class RawChartingMT5Bridge:
         self._sec_poll_cache: dict[tuple[str, str], dict[str, Any]] = {}
         self._active_target_pids: list[int] = []
         self._current_server: str = ""
+        self._current_account_key: str = ""
         self._detected_offset_ms: int | None = None
         self._chart_requests_pending = 0
         self._last_chart_request_end_mono = 0.0
@@ -435,7 +436,10 @@ class RawChartingMT5Bridge:
         self._rates_cache.clear()
         self._genesis_miss_cache.clear()
         self._sec_poll_cache.clear()
+        self._log_sltp_cache.clear()
         self._terminal_data_path = None
+        self._current_server = ""
+        self._current_account_key = ""
         self._reset_server_clock()
 
     def _resolve_target_terminal_sync(self, *, reset_if_missing: bool = False) -> tuple[dict[str, Any] | None, str]:
@@ -518,6 +522,19 @@ class RawChartingMT5Bridge:
         account_equity = round(float(getattr(ai, "equity", 0.0) or 0.0), 2)
 
         settings = storage.get_terminal_settings()
+        account_key = f"{account_login}|{server}"
+        if self._current_account_key and self._current_account_key != account_key:
+            self._selected_symbols.clear()
+            self._symbol_aliases.clear()
+            self._symbol_meta_cache.clear()
+            self._d1_cache.clear()
+            self._rates_cache.clear()
+            self._genesis_miss_cache.clear()
+            self._sec_poll_cache.clear()
+            self._log_sltp_cache.clear()
+            self._last_pos_sltp_poll_mono = 0.0
+            self._reset_server_clock()
+        self._current_account_key = account_key
         if self._current_server != server:
             self._current_server = server
             offsets_ci = {
@@ -2696,10 +2713,8 @@ class RawChartingMT5Bridge:
             if cached_rec is not None:
                 c_ts = int(cached_rec.get("updated_ms") or 0)
                 if last_log_ts <= 0 or c_ts >= last_log_ts:
-                    if cached_rec.get("sl") is not None:
-                        sl_v = cached_rec.get("sl")
-                    if cached_rec.get("tp") is not None:
-                        tp_v = cached_rec.get("tp")
+                    sl_v = cached_rec.get("sl")
+                    tp_v = cached_rec.get("tp")
 
             # Close-trigger reason/comment prices remain authoritative for whichever side triggered close.
             c_comment = str(t.get("comment") or "")

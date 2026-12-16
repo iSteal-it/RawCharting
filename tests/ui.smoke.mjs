@@ -84,6 +84,7 @@ try {
       const file = path === '/' ? '/index.html' : path;
       return route.fulfill({ path: fileURLToPath(new URL('../frontend/dist' + file, import.meta.url)) });
     }
+    if (path === '/api/storage/profile.js') return route.fulfill({contentType:'application/javascript', body:"window.rawChartingNamespace=''"});
     let json = fixtures[path] ?? {};
     if (path === '/api/trading/review' && expectedInstant) {
       const kind=req.postDataJSON().ticket.kind;
@@ -117,7 +118,10 @@ try {
           const n = notes[Number(id.slice(4))];
           return {...n,content_html:'<p>'+n.preview+'</p>'};
         })};
-      } else if (url.searchParams.has('summary')) json = {notes};
+      } else if (url.searchParams.has('summary')) {
+        const q = (url.searchParams.get('search') || '').toLowerCase();
+        json = {notes: notes.filter(n => (n.title + ' ' + n.preview).toLowerCase().includes(q))};
+      }
       else failures.push('Unexpected complete note read');
     }
     if (path === '/api/storage/chart-notes' && req.method() === 'POST') {

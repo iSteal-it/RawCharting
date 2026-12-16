@@ -779,3 +779,167 @@ test('dense plots preserve original coordinates, endpoints and both extrema', as
   assert.equal(indices.at(-1), 9999);
   assert.ok(indices.every((i,k) => !k || i > indices[k-1]));
 });
+
+test('journal pagination restarts with a consistent snapshot when rows change', async t => {
+  const {api} = await vite.ssrLoadModule('/src/api.ts');
+  const offsets = [];
+  t.mock.method(globalThis, 'fetch', async url => {
+    const offset = new URL(url,'http://localhost').searchParams.get('offset');
+    offsets.push(offset);
+    if (offset === null) return Response.json({entries:[{id:'latest'}]});
+    return Response.json({total:2, entries:[{id:offset}], revision:offset});
+  });
+  assert.deepEqual((await api.getJournalEntries('book')).entries,[{id:'latest'}]);
+  assert.deepEqual(offsets,['0','1',null]);
+});
+
+test('journal refresh loads all pages and keeps a bounded local cache', async t => {
+  const store = setup(t);
+  t.mock.method(globalThis, 'fetch', async url => {
+    const offset = Number(new URL(url,'http://localhost').searchParams.get('offset'));
+    return Response.json({total:1001, revision:'one', entries:Array.from({length:offset ? 1 : 1000},
+      (_,i)=>({id:String(i+offset), traded_at:2000-i-offset}))});
+  });
+  await store.syncFromServer();
+  assert.equal(store.getEntries().length,1001);
+  const mirror = JSON.parse(data.get('rawcharting.journal.store.v2'));
+  assert.equal(mirror.buckets.default.entries.length,50);
+});
+
+test('dashboard reuses the matching SQLite snapshot and falls back for filters and local edits', async t => {
+  const store=setup(t);
+  const {createJournalReport}=await vite.ssrLoadModule('/src/journalReport.ts');
+  const {api}=await vite.ssrLoadModule('/src/api.ts');
+  const entries=[{id:'one',symbol:'A',status:'win',pnl:10},{id:'two',symbol:'B',status:'loss',pnl:-5}];
+  const summary={account:'',start:null,end:null,totalEntries:2,winCount:1,lossCount:1,breakevenCount:0,
+    grossProfit:10,grossLoss:5,netPnl:5,profitFactor:2,winRatePct:50,lossRatePct:50,avgPnl:2.5};
+  t.mock.method(api,'getJournalEntries',async (id,revision)=>({
+    summary,revision:'rev1',unchanged:revision==='rev1',entries:revision?[]:entries,
+  }));
+  await store.syncFromServer();
+  await store.syncFromServer();
+  assert.equal(store.getEntries().length,2);
+  assert.equal(store.getDashboardSummary(),summary);
+  let filtered=false;
+  const report=createJournalReport(store,{
+    active:()=>filtered,filter:()=>({symbol:'A'}),scope:rows=>rows.filter(e=>e.symbol==='A'),
+  },()=>({accountKey:'',config:null,currency:'USD',balance:100}),()=> 'UTC',()=>undefined);
+  assert.equal(report().analytics.profitFactor,2);
+  assert.equal(report().analytics.netPnl,5);
+  filtered=true;
+  assert.equal(report().analytics.netPnl,10);
+  assert.equal(report().analytics.profitFactor,Infinity);
+  filtered=false;
+  t.mock.method(api,'saveJournalEntry',async payload=>{
+    assert.equal(payload.known_revision,'rev1');
+    throw Error('offline');
+  });
+  await store.saveEntry({...entries[0],pnl:20});
+  assert.equal(store.getDashboardSummary(),undefined);
+  assert.equal(report().analytics.netPnl,15);
+});
+
+test('editing a partial journal offline cannot authorize an incomplete backup', async t => {
+  const {api}=await vite.ssrLoadModule('/src/api.ts');
+  const {backupBook}=await vite.ssrLoadModule('/src/journalArchive.ts');
+  const rows=Array.from({length:100}, (_,i)=>({id:String(i),symbol:'X',traded_at:1000+i,status:'win',pnl:1}));
+  let online=true;
+  const offline=async()=>{throw Error('offline')};
+  t.mock.method(api,'getJournalEntries',async()=>online ? {entries:rows} : offline());
+  t.mock.method(api,'saveJournalEntry',offline);
+  t.mock.method(api,'deleteJournalEntry',offline);
+  const full=setup(t);
+  await full.syncFromServer();
+  assert.equal(full.hasCompleteHistory(),true);
+  online=false;
+  const cached=createJournalStore();
+  t.after(()=>cached.destroy());
+  assert.equal(cached.getEntries().length,50);
+  assert.equal(cached.hasCompleteHistory(),false);
+  await cached.saveEntry({...cached.getEntries()[0],title:'Offline edit'});
+  await cached.deleteEntry('98');
+  await cached.saveEntry({id:'new',title:'Pending add',traded_at:2000});
+  assert.equal(cached.getActiveJournal().entry_count,100);
+  await assert.rejects(backupBook(cached),/full journal/);
+  const reopened=createJournalStore();
+  t.after(()=>reopened.destroy());
+  await assert.rejects(backupBook(reopened),/full journal/);
+  online=true;
+  let blob, clicks=0;
+  globalThis.document={createElement:()=>({click(){clicks++;}})};
+  t.after(()=>{delete globalThis.document;});
+  t.mock.method(URL,'createObjectURL',value=>{blob=value;return 'test';});
+  t.mock.method(globalThis,'setTimeout',()=>0);
+  await backupBook(reopened);
+  const archive=JSON.parse(await blob.text());
+  assert.equal(clicks,1);
+  assert.equal(archive.entries.length,100);
+  assert.equal(archive.entries.find(e=>e.id==='99').title,'Offline edit');
+  assert.ok(archive.entries.some(e=>e.id==='0'));
+  assert.ok(archive.entries.some(e=>e.id==='new'));
+  assert.ok(!archive.entries.some(e=>e.id==='98'));
+});
+
+test('full small mirrors remain usable and unmarked older mirrors require a sync', async t => {
+  const {api}=await vite.ssrLoadModule('/src/api.ts');
+  const store=setup(t);
+  t.mock.method(api,'getJournalEntries',async()=>({entries:[{id:'single'}]}));
+  await store.syncFromServer();
+  const cached=createJournalStore();
+  t.after(()=>cached.destroy());
+  assert.equal(cached.hasCompleteHistory(),true);
+  const key='rawcharting.journal.store.v2';
+  const old=JSON.parse(data.get(key));
+  delete old.buckets.default.historyComplete;
+  data.set(key,JSON.stringify(old));
+  const legacy=createJournalStore();
+  t.after(()=>legacy.destroy());
+  assert.equal(legacy.hasCompleteHistory(),false);
+  await legacy.syncFromServer();
+  assert.equal(legacy.hasCompleteHistory(),true);
+});
+
+test('profileStorage isolates keys by profile namespace and clears deleted server reviews', async t => {
+  const prevNs = globalThis.rawChartingNamespace;
+  t.after(() => {
+    if (prevNs === undefined) delete globalThis.rawChartingNamespace;
+    else globalThis.rawChartingNamespace = prevNs;
+  });
+
+  const loadWithNs = async (ns) => {
+    globalThis.rawChartingNamespace = ns;
+    const srv = await createServer({
+      root: fileURLToPath(new URL('../frontend/', import.meta.url)),
+      configFile: false,
+      appType: 'custom',
+      server: { middlewareMode: true, hmr: false, ws: false, watch: null },
+      optimizeDeps: { noDiscovery: true },
+    });
+    t.after(() => srv.close());
+    return {
+      profile: await srv.ssrLoadModule('/src/profileStorage.ts'),
+      alerts: await srv.ssrLoadModule('/src/priceAlerts.ts'),
+      sim: await srv.ssrLoadModule('/src/replaySimulator.ts'),
+    };
+  };
+
+  data.clear();
+  const a = await loadWithNs('prof-a');
+  const b = await loadWithNs('prof-b');
+  assert.notEqual(a.profile.reviewKey('default'), b.profile.reviewKey('default'));
+  assert.notEqual(a.profile.equityKey('default'), b.profile.equityKey('default'));
+  assert.notEqual(a.sim.REPLAY_SIM_STORAGE_KEY, b.sim.REPLAY_SIM_STORAGE_KEY);
+  assert.notEqual(a.sim.LIVE_DEMO_SIM_STORAGE_KEY, b.sim.LIVE_DEMO_SIM_STORAGE_KEY);
+  assert.equal(a.profile.profileKey('rawcharting.priceAlerts.v1'), 'rawcharting.priceAlerts.v1.prof-a');
+  assert.equal(b.profile.profileKey('rawcharting.priceAlerts.v1'), 'rawcharting.priceAlerts.v1.prof-b');
+
+  t.mock.method(globalThis, 'fetch', async () => new Response('{}', { status: 500 }));
+  a.profile.saveReview('default', { goals: { weekly: 10 } });
+  const keyA = a.profile.reviewKey('default');
+  assert.ok(data.has(keyA + '.pending'));
+  assert.equal(data.has(b.profile.reviewKey('default')), false);
+
+  data.set(b.profile.reviewKey('default'), JSON.stringify({ stale: true }));
+  b.profile.refreshReview('default', null, JSON.stringify({ stale: true }));
+  assert.equal(data.has(b.profile.reviewKey('default')), false);
+});

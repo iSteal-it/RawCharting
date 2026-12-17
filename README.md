@@ -1,4 +1,4 @@
-# RawCharting v1.4.1 — Free Minimalist TradingView Alternative with AI Copilot, Bar Replay, Trade Journal & MT5 Bridge
+# RawCharting v1.4.2 — Free Minimalist TradingView Alternative with AI Copilot, Bar Replay, Trade Journal & MT5 Bridge
 
 > **100% free, open-source, lightweight TradingView alternative for Windows — built for MetaTrader 5 (MT5) traders.** Includes live MT5 streaming & direct order execution, free candle & bar replay, backtesting & Live Demo simulator, AI chart analysis copilot, Pine Script v5/v6 indicators, multi-chart synced layouts, SQLite FTS5 Trade Journal & analytics, price alerts, rich chart notes, and live market news — with zero subscriptions or paywalls.
 
@@ -9,6 +9,7 @@
 ## Table of Contents
 
 - [Why Choose RawCharting?](#why-choose-rawcharting)
+- [What's New in v1.4.2](#whats-new-in-v142)
 - [What's New in v1.4.1](#whats-new-in-v141)
 - [What's New in v1.4.0](#whats-new-in-v140)
 - [Complete Feature List](#complete-feature-list)
@@ -42,6 +43,10 @@ Most modern charting platforms gate essential workflows behind costly recurring 
 - **Local-First Privacy** — User data lives cleanly in `%LOCALAPPDATA%\RawCharting\profile\database\rawcharting.db` (SQLite WAL + FTS5 trigram search) with daily rolling backups and multi-profile browser storage isolation.
 
 ---
+
+## What's New in v1.4.2
+
+- **Lag-Free Replay Simulator Trading**: Batched intrabar quote processing (`processReplayQuotes`), suppressed intermediate UI rebuilds across multi-tick steps, in-place overlay pill and Open Positions card updates, and eliminated per-tick forced layout thrashing keep `100x` replay fast and responsive with active trades, SL/TP lines, and open ledger popovers.
 
 ## What's New in v1.4.1
 
@@ -228,7 +233,7 @@ All personal data stays cleanly separated from application code inside your Wind
 - **Creating a Local/Maintainer Release Package**:
   1. Update `"version"` in `version.json`, `frontend/package.json`, and `frontend/package-lock.json`.
   2. Run **`build_release.bat`** (or `build_release.bat --no-pause`) to compile `frontend/dist/` and package `release/RawCharting-v<version>-win64.zip` cleanly excluding `data/`, `config.json`, `backend/.venv/`, and `frontend/node_modules/`.
-  3. Attach the generated archive to a matching GitHub Release tag (e.g. `v1.4.1`).
+  3. Attach the generated archive to a matching GitHub Release tag (e.g. `v1.4.2`).
 
 ---
 

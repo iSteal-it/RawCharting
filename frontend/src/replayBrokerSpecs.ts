@@ -685,18 +685,25 @@ export function computeRequiredMarginUsd(
 /**
  * Return MT5 NY 17:00 rollover server UTC offset (UTC+2 winter / UTC+3 US DST -> NY 17:00 = 00:00 server time).
  */
+let cachedNyYearStart = 0;
+let cachedNyYearEnd = 0;
+let cachedDstStart = 0;
+let cachedDstEnd = 0;
+
 export function expectedNy17OffsetMs(utcMs: number = Date.now()): number {
-  const dt = new Date(utcMs);
-  const year = dt.getUTCFullYear();
-  const mar1 = Date.UTC(year, 2, 1, 0, 0, 0);
-  const mar1Day = new Date(mar1).getUTCDay();
-  const dstStart = Date.UTC(year, 2, 1 + ((7 - mar1Day) % 7) + 7, 7, 0, 0);
+  if (Number.isFinite(utcMs) && (cachedNyYearEnd === 0 || utcMs < cachedNyYearStart || utcMs >= cachedNyYearEnd)) {
+    const year = new Date(utcMs).getUTCFullYear();
+    cachedNyYearStart = Date.UTC(year, 0, 1, 0, 0, 0);
+    cachedNyYearEnd = Date.UTC(year + 1, 0, 1, 0, 0, 0);
+    const mar1 = Date.UTC(year, 2, 1, 0, 0, 0);
+    const mar1Day = new Date(mar1).getUTCDay();
+    cachedDstStart = Date.UTC(year, 2, 1 + ((7 - mar1Day) % 7) + 7, 7, 0, 0);
 
-  const nov1 = Date.UTC(year, 10, 1, 0, 0, 0);
-  const nov1Day = new Date(nov1).getUTCDay();
-  const dstEnd = Date.UTC(year, 10, 1 + ((7 - nov1Day) % 7), 6, 0, 0);
-
-  return (utcMs >= dstStart && utcMs < dstEnd ? 3 : 2) * 3_600_000;
+    const nov1 = Date.UTC(year, 10, 1, 0, 0, 0);
+    const nov1Day = new Date(nov1).getUTCDay();
+    cachedDstEnd = Date.UTC(year, 10, 1 + ((7 - nov1Day) % 7), 6, 0, 0);
+  }
+  return (Number.isFinite(utcMs) && utcMs >= cachedDstStart && utcMs < cachedDstEnd ? 3 : 2) * 3_600_000;
 }
 
 export function brokerOffsetAt(utcMs: number): number {

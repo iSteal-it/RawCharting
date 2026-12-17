@@ -34,7 +34,6 @@ export function coalesceReplayTicks(ticks: readonly TimedTick[], maxUpdates: num
     let hi = -Infinity;
     let lo = Infinity;
     let vol = 0;
-    const rawTicks: ReplayQuote[] = [];
     for (let i = startIdx; i < endIdx; i += 1) {
       const t = ticks[i];
       const tHi = t.high ?? t.price;
@@ -42,15 +41,15 @@ export function coalesceReplayTicks(ticks: readonly TimedTick[], maxUpdates: num
       if (tHi > hi) hi = tHi;
       if (tLo < lo) lo = tLo;
       vol += t.volume ?? 1;
-      rawTicks.push({ time: t.time, price: t.price });
     }
     const last = ticks[endIdx - 1];
+    const count = endIdx - startIdx;
     out.push({
       ...last,
       high: hi,
       low: lo,
       volume: vol,
-      ...(rawTicks.length > 1 ? { rawTicks } : {}),
+      ...(count > 1 ? { rawTicks: ticks.slice(startIdx, endIdx) } : {}),
     });
   }
   return out;

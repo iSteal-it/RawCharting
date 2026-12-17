@@ -159,7 +159,26 @@ export function attachReplayTradeOverlay(deps: ReplayTradeOverlayDeps): ReplayTr
   let drag: DragSession | null = null;
   let destroyed = false;
 
-  const pillMap = new Map<string, HTMLDivElement>();
+  interface PillState {
+    el: HTMLDivElement;
+    kind: LineKind;
+    tagEl: HTMLSpanElement;
+    valueEl: HTMLSpanElement;
+    extraEl: HTMLSpanElement | null;
+    quickSlBtn?: HTMLButtonElement;
+    quickTpBtn?: HTMLButtonElement;
+    posId: number;
+    lastSideLower?: string;
+    lastTag?: string;
+    lastValue?: string;
+    lastValueCls?: string;
+    lastExtra?: string;
+    lastSlSet?: boolean;
+    lastTpSet?: boolean;
+    lastTopPx?: string;
+  }
+
+  const pillMap = new Map<string, PillState>();
 
   function activePositions(): ChartPosition[] {
     if (!deps.isVisible()) return [];
@@ -195,8 +214,8 @@ export function attachReplayTradeOverlay(deps: ReplayTradeOverlayDeps): ReplayTr
     if (domOverlayEl) {
       domOverlayEl.classList.add('hidden');
     }
-    for (const el of pillMap.values()) {
-      el.remove();
+    for (const entry of pillMap.values()) {
+      entry.el.remove();
     }
     pillMap.clear();
     if (dragBadgeEl) {
@@ -450,11 +469,11 @@ export function attachReplayTradeOverlay(deps: ReplayTradeOverlayDeps): ReplayTr
     renderCanvasOnly();
   };
 
-  function getOrCreatePill(key: string, kind: LineKind, pos: ChartPosition): HTMLDivElement {
-    let pill = pillMap.get(key);
-    if (pill) return pill;
+  function getOrCreatePill(key: string, kind: LineKind, pos: ChartPosition): PillState {
+    const existing = pillMap.get(key);
+    if (existing) return existing;
 
-    pill = document.createElement('div');
+    const pill = document.createElement('div');
     pill.className = `rp-chart-pill rp-pill-${kind} rp-side-${pos.side.toLowerCase()}`;
     pill.dataset.rpPosId = String(pos.id);
     pill.dataset.rpKind = kind;
@@ -466,17 +485,33 @@ export function attachReplayTradeOverlay(deps: ReplayTradeOverlayDeps): ReplayTr
         ? 'Drag up/down to set SL or TP (click to edit)'
         : `Drag line up/down to move ${kind.toUpperCase()} (click to type exact price)`;
 
+    const tagEl = document.createElement('span');
+    tagEl.className = 'rp-pill-tag';
+    const valueEl = document.createElement('span');
+    let extraEl: HTMLSpanElement | null = null;
+    if (kind === 'entry') {
+      valueEl.className = 'rp-pill-pnl';
+      dragPart.append(tagEl, valueEl);
+    } else {
+      extraEl = document.createElement('span');
+      extraEl.className = 'rp-pill-impact';
+      dragPart.append(tagEl, valueEl, extraEl);
+    }
+
     pill.appendChild(dragPart);
 
+    let quickSlBtn: HTMLButtonElement | undefined;
+    let quickTpBtn: HTMLButtonElement | undefined;
+
     if (kind === 'entry') {
-      const quickSlBtn = document.createElement('button');
+      quickSlBtn = document.createElement('button');
       quickSlBtn.type = 'button';
       quickSlBtn.className = 'rp-chart-pill-btn rp-pill-quick';
       quickSlBtn.dataset.role = 'quick-sl';
       quickSlBtn.textContent = 'SL';
       quickSlBtn.title = 'Add Stop Loss line (or edit manually)';
 
-      const quickTpBtn = document.createElement('button');
+      quickTpBtn = document.createElement('button');
       quickTpBtn.type = 'button';
       quickTpBtn.className = 'rp-chart-pill-btn rp-pill-quick';
       quickTpBtn.dataset.role = 'quick-tp';
@@ -541,8 +576,19 @@ export function attachReplayTradeOverlay(deps: ReplayTradeOverlayDeps): ReplayTr
 
     ensureDomOverlay();
     domOverlayEl?.appendChild(pill);
-    pillMap.set(key, pill);
-    return pill;
+    const state: PillState = {
+      el: pill,
+      kind,
+      tagEl,
+      valueEl,
+      extraEl,
+      quickSlBtn,
+      quickTpBtn,
+      posId: pos.id,
+      lastSideLower: pos.side.toLowerCase(),
+    };
+    pillMap.set(key, state);
+    return state;
   }
 
   function drawLineWithMarker(
@@ -609,10 +655,13 @@ export function attachReplayTradeOverlay(deps: ReplayTradeOverlayDeps): ReplayTr
     ctx.clip();
 
     const sym = normalizeBrokerSymbol(deps.getActiveSymbol());
-    const closedTrades = deps
-      .getClosedTrades()
-      .filter((t) => t.cleanSymbol === sym)
-      .slice(0, 30);
+    const closedTrades: ReplayClosedTrade[] = [];
+    for (const t of deps.getClosedTrades()) {
+      if (t.cleanSymbol === sym) {
+        closedTrades.push(t);
+        if (closedTrades.length >= 30) break;
+      }
+    }
 
     // Subtle open -> close history dotted connectors for session trades
     for (const tr of closedTrades) {
@@ -775,7 +824,7 @@ export function attachReplayTradeOverlay(deps: ReplayTradeOverlayDeps): ReplayTr
 
     const wantedKeys = new Set<string>();
     interface PlacedPill {
-      el: HTMLDivElement;
+      entry: PillState;
       idealY: number;
     }
     const placed: PlacedPill[] = [];
@@ -792,30 +841,37 @@ export function attachReplayTradeOverlay(deps: ReplayTradeOverlayDeps): ReplayTr
         wantedKeys.add(key);
         const pill = getOrCreatePill(key, 'entry', pos);
         const sideLower = pos.side.toLowerCase();
-        if (pill.dataset.side !== sideLower) {
-          pill.dataset.side = sideLower;
-          pill.className = `rp-chart-pill rp-pill-entry rp-side-${sideLower}`;
+        if (pill.lastSideLower !== sideLower) {
+          pill.lastSideLower = sideLower;
+          pill.el.className = `rp-chart-pill rp-pill-entry rp-side-${sideLower}`;
         }
         const net = 'profit' in pos ? pos.profit : pos.netPnlUsd;
         const netStr = deps.formatProfit?.(net) ?? formatUsdSigned(net);
-        const netCls = net >= 0 ? 'pos' : 'neg';
-        const entryHtml = `<span class="rp-pill-tag">${pos.side} ${pos.lots.toFixed(2)}</span><span class="rp-pill-pnl ${netCls}">${netStr}</span>`;
-        if (pill.dataset.htmlSig !== entryHtml) {
-          pill.dataset.htmlSig = entryHtml;
-          const main = pill.querySelector('.rp-chart-pill-main') as HTMLElement;
-          main.innerHTML = entryHtml;
+        const netCls = `rp-pill-pnl ${net >= 0 ? 'pos' : 'neg'}`;
+        const tagStr = `${pos.side} ${pos.lots.toFixed(2)}`;
+        if (pill.lastTag !== tagStr) {
+          pill.lastTag = tagStr;
+          pill.tagEl.textContent = tagStr;
         }
-        const slFlag = pos.sl !== null ? '1' : '0';
-        if (pill.dataset.slSet !== slFlag) {
-          pill.dataset.slSet = slFlag;
-          pill.querySelector<HTMLButtonElement>('[data-role="quick-sl"]')?.classList.toggle('is-set', pos.sl !== null);
+        if (pill.lastValueCls !== netCls) {
+          pill.lastValueCls = netCls;
+          pill.valueEl.className = netCls;
         }
-        const tpFlag = pos.tp !== null ? '1' : '0';
-        if (pill.dataset.tpSet !== tpFlag) {
-          pill.dataset.tpSet = tpFlag;
-          pill.querySelector<HTMLButtonElement>('[data-role="quick-tp"]')?.classList.toggle('is-set', pos.tp !== null);
+        if (pill.lastValue !== netStr) {
+          pill.lastValue = netStr;
+          pill.valueEl.textContent = netStr;
         }
-        placed.push({ el: pill, idealY: entryYRel });
+        const slSet = pos.sl !== null;
+        if (pill.lastSlSet !== slSet) {
+          pill.lastSlSet = slSet;
+          pill.quickSlBtn?.classList.toggle('is-set', slSet);
+        }
+        const tpSet = pos.tp !== null;
+        if (pill.lastTpSet !== tpSet) {
+          pill.lastTpSet = tpSet;
+          pill.quickTpBtn?.classList.toggle('is-set', tpSet);
+        }
+        placed.push({ entry: pill, idealY: entryYRel });
       }
 
       // 2) SL pill
@@ -830,13 +886,20 @@ export function attachReplayTradeOverlay(deps: ReplayTradeOverlayDeps): ReplayTr
           wantedKeys.add(key);
           const pill = getOrCreatePill(key, 'sl', pos);
           const impact = impactLabel(pos, slPrice, currentBid);
-          const slHtml = `<span class="rp-pill-tag">SL</span><span>${formatPrice(slPrice, pos.digits)}</span><span class="rp-pill-impact">${impact}</span>`;
-          if (pill.dataset.htmlSig !== slHtml) {
-            pill.dataset.htmlSig = slHtml;
-            const main = pill.querySelector('.rp-chart-pill-main') as HTMLElement;
-            main.innerHTML = slHtml;
+          const priceStr = formatPrice(slPrice, pos.digits);
+          if (pill.lastTag !== 'SL') {
+            pill.lastTag = 'SL';
+            pill.tagEl.textContent = 'SL';
           }
-          placed.push({ el: pill, idealY: slYRel });
+          if (pill.lastValue !== priceStr) {
+            pill.lastValue = priceStr;
+            pill.valueEl.textContent = priceStr;
+          }
+          if (pill.extraEl && pill.lastExtra !== impact) {
+            pill.lastExtra = impact;
+            pill.extraEl.textContent = impact;
+          }
+          placed.push({ entry: pill, idealY: slYRel });
         }
       }
 
@@ -852,21 +915,28 @@ export function attachReplayTradeOverlay(deps: ReplayTradeOverlayDeps): ReplayTr
           wantedKeys.add(key);
           const pill = getOrCreatePill(key, 'tp', pos);
           const impact = impactLabel(pos, tpPrice, currentBid);
-          const tpHtml = `<span class="rp-pill-tag">TP</span><span>${formatPrice(tpPrice, pos.digits)}</span><span class="rp-pill-impact">${impact}</span>`;
-          if (pill.dataset.htmlSig !== tpHtml) {
-            pill.dataset.htmlSig = tpHtml;
-            const main = pill.querySelector('.rp-chart-pill-main') as HTMLElement;
-            main.innerHTML = tpHtml;
+          const priceStr = formatPrice(tpPrice, pos.digits);
+          if (pill.lastTag !== 'TP') {
+            pill.lastTag = 'TP';
+            pill.tagEl.textContent = 'TP';
           }
-          placed.push({ el: pill, idealY: tpYRel });
+          if (pill.lastValue !== priceStr) {
+            pill.lastValue = priceStr;
+            pill.valueEl.textContent = priceStr;
+          }
+          if (pill.extraEl && pill.lastExtra !== impact) {
+            pill.lastExtra = impact;
+            pill.extraEl.textContent = impact;
+          }
+          placed.push({ entry: pill, idealY: tpYRel });
         }
       }
     }
 
     // Prune stale pills
-    for (const [k, el] of pillMap.entries()) {
+    for (const [k, entry] of pillMap.entries()) {
       if (!wantedKeys.has(k)) {
-        el.remove();
+        entry.el.remove();
         pillMap.delete(k);
       }
     }
@@ -882,9 +952,9 @@ export function attachReplayTradeOverlay(deps: ReplayTradeOverlayDeps): ReplayTr
         top = Math.min(maxTop, prevBottom + 3);
       }
       const roundedTop = String(Math.round(top));
-      if (item.el.dataset.topPx !== roundedTop) {
-        item.el.dataset.topPx = roundedTop;
-        item.el.style.top = `${roundedTop}px`;
+      if (item.entry.lastTopPx !== roundedTop) {
+        item.entry.lastTopPx = roundedTop;
+        item.entry.el.style.top = `${roundedTop}px`;
       }
       prevBottom = top + 22;
     }

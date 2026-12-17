@@ -296,3 +296,88 @@ test('orderedFetch GET path recovers after a rejected prior request', async (t) 
   const second = await api.getJournals();
   assert.equal(second.active_journal_id, 'default');
 });
+
+test('replaySimulator processReplayQuotes batches thousands of ticks with single trailing notify and exact fills', () => {
+  rbs.setActiveBrokerOffsetMs(null);
+  const symbol = 'EURUSD';
+  const lookupRate = () => 1;
+  const sim = new ReplayAccountSimulator('qa-sim-batch');
+  sim.resetAccount();
+
+  const startMs = Date.UTC(2026, 0, 6, 21, 0, 0); // Tuesday -> Wednesday rollover charges swap
+  const openRes = sim.placeMarketOrder({
+    symbol,
+    side: 'BUY',
+    lots: 0.1,
+    sl: 1.095,
+    tp: 1.115,
+    bid: 1.1,
+    askOverride: 1.1001,
+    digits: 5,
+    marketTime: startMs,
+    lookupRate,
+  });
+  assert.equal(openRes.ok, true);
+
+  let notifyCount = 0;
+  sim.onChange(() => {
+    notifyCount += 1;
+  });
+
+  // Build 5,000 ticks crossing NY 17:00 rollover (22:00 UTC in winter UTC+2) without touching SL/TP
+  const quotes = [];
+  for (let i = 0; i < 5000; i += 1) {
+    quotes.push({
+      time: startMs + (i + 1) * 1000,
+      price: i === 4999 ? 1.1051 : 1.099 + ((i % 40) * 0.0002),
+    });
+  }
+
+  const t0 = performance.now();
+  const closedNone = sim.processReplayQuotes(quotes, { symbol, digits: 5, lookupRate });
+  const elapsedMs = performance.now() - t0;
+
+  assert.equal(closedNone.length, 0);
+  assert.equal(notifyCount, 1);
+  assert.ok(elapsedMs < 250, `Expected 5,000 quotes batch in < 250ms, took ${elapsedMs.toFixed(2)}ms`);
+
+  const posAfter = sim.getSnapshot().openPositions[0];
+  assert.equal(posAfter.currentPrice, 1.1051);
+  assert.equal(posAfter.floatingGrossUsd, 50);
+  assert.notEqual(posAfter.swapUsd, 0);
+
+  // Chronological TP before later SL inside a single batch closes at TP and stops revaluing
+  notifyCount = 0;
+  const hitQuotes = Array.from({ length: 500 }, (_, i) => ({
+    time: startMs + 6_000_000 + i * 100,
+    price: i === 150 ? 1.116 : i === 350 ? 1.094 : 1.105,
+  }));
+  const closedHit = sim.processReplayQuotes(hitQuotes, { symbol, digits: 5, lookupRate });
+  assert.equal(closedHit.length, 1);
+  assert.equal(closedHit[0].reason, 'TP');
+  assert.equal(closedHit[0].closePrice, 1.115);
+  assert.equal(sim.getSnapshot().openPositions.length, 0);
+  assert.equal(notifyCount, 1);
+
+  // Stop-Out triggers mid-batch on deep equity drawdown
+  const soSim = new ReplayAccountSimulator('qa-sim-batch-so');
+  soSim.updateSettings({ liveBalance: 200, leverage: 100 });
+  const soOpen = soSim.placeMarketOrder({
+    symbol,
+    side: 'BUY',
+    lots: 0.1,
+    bid: 1.1,
+    askOverride: 1.1001,
+    digits: 5,
+    marketTime: startMs,
+    lookupRate,
+  });
+  assert.equal(soOpen.ok, true);
+  const soClosed = soSim.processReplayQuotes([
+    { time: startMs + 1000, price: 1.084 },
+    { time: startMs + 2000, price: 1.102 },
+  ], { symbol, digits: 5, lookupRate });
+  assert.equal(soClosed.length, 1);
+  assert.equal(soClosed[0].reason, 'SO');
+  assert.equal(soSim.getSnapshot().openPositions.length, 0);
+});

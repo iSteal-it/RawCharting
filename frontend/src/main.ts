@@ -2877,15 +2877,20 @@ async function bootstrap() {
     }
   }
 
-  function syncReplayUI() {
+  let lastReplayVisible = false;
+
+  function syncReplayUI(options?: { syncTrading?: boolean }) {
+    const syncTrading = options?.syncTrading !== false;
     const state = chart.replay.state;
     const isPicking = replayArmMode !== null;
     const isForwardOpen = replaySuspendedCursorTime !== null;
     const visible = isPicking || isForwardOpen || state.active;
+    const visibilityChanged = visible !== lastReplayVisible;
+    lastReplayVisible = visible;
     el.replayBar.classList.toggle('hidden', !visible);
     el.replayForm.classList.toggle('hidden', !isPicking || state.active || isForwardOpen);
     el.replayZone.textContent = resolveDisplayTimezone(activeTimezoneChoice);
-    desk?.sync();
+    if (syncTrading || visibilityChanged) desk?.sync();
     el.replayToggleBtn.classList.toggle('active', visible);
     el.replayBar.classList.toggle('is-forward', replayArmMode === 'forward');
 
@@ -2899,8 +2904,8 @@ async function bootstrap() {
     syncSpeedSliderUI();
 
     if (!visible) {
-      liveTrading?.syncUI();
-      ohlcStatusline?.refreshLayout();
+      if (visibilityChanged || syncTrading) liveTrading?.syncUI();
+      if (visibilityChanged) ohlcStatusline?.refreshLayout();
       return;
     }
 
@@ -2940,9 +2945,11 @@ async function bootstrap() {
       const detail = (replayClock.estimated ? 'Estimated ticks · ' : '') + `${state.remaining} left`;
       el.replayCursorInfo.textContent = `${dt} · ${detail}`;
     }
-    replayTrading?.syncUI();
-    liveTrading?.syncUI();
-    ohlcStatusline?.refreshLayout();
+    if (syncTrading) replayTrading?.syncUI();
+    if (visibilityChanged) {
+      liveTrading?.syncUI();
+      ohlcStatusline?.refreshLayout();
+    }
   }
 
   const lookupWatchlistRate = (cleanPair: string) => {
@@ -3436,19 +3443,19 @@ async function bootstrap() {
   });
   chart.on('replay:tick', ({ cursorTime, index, count }) => {
     replayTickProgress = index + 1 < count ? { cursorTime, index, count } : null;
-    syncReplayUI();
+    syncReplayUI({ syncTrading: replayClock.restoring });
     if (!replayClock.restoring) replayTrading?.onReplayTick(replayClock.stepQuotes);
     if (tradeHistoryEnabled) mt5TradeHistory?.onReplayChanged();
   });
   chart.on('replay:step', ({ cursorTime }) => {
     replayClock.closed(cursorTime);
     replayTickProgress = null;
-    syncReplayUI();
+    syncReplayUI({ syncTrading: false });
     replayTrading?.onReplayStep();
     mt5TradeHistory?.onReplayChanged();
   });
-  chart.on('replay:play', syncReplayUI);
-  chart.on('replay:pause', syncReplayUI);
+  chart.on('replay:play', () => syncReplayUI());
+  chart.on('replay:pause', () => syncReplayUI());
   chart.on('replay:end', () => {
     if (suspendReplayEnd) return;
     replayResumeOnSwitch = false;

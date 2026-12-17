@@ -28,6 +28,15 @@ try {
   // Track which timeframes had 3000+ prior bars fetched during Go To
   const preloadedTfs = new Map();
   let useTickMode = true;
+  let denseTickMode = false;
+  const denseQuotesStart = Date.UTC(2026, 0, 2, 11, 0);
+  const denseQuotes = Array.from({ length: 1800 }, (_, i) => {
+    const time = denseQuotesStart + i * 1000;
+    const price = i < 1500
+      ? Number((1.1000 + Math.sin(i * 0.08) * 0.0008 + i * 0.0000006).toFixed(5))
+      : Number((1.1015 + (i - 1500) * 0.00002).toFixed(5));
+    return [time, price];
+  });
 
   // Build deterministic 1m bars around 2026-01-01..2026-01-05 so HTF bars (5m, 15m, 30m, 1h, 4h, 1D)
   // are exact aggregations of 1m bars, including:
@@ -145,7 +154,8 @@ try {
     if (path === '/api/replay/ticks') {
       if (!useTickMode) return route.fulfill({ json: [] });
       const start = Number(params.get('from_ms'));
-      return route.fulfill({ json: realQuotes.filter(([time]) => time >= start && time < end) });
+      const source = denseTickMode ? denseQuotes : realQuotes;
+      return route.fulfill({ json: source.filter(([time]) => time >= start && time < end) });
     }
     return route.fulfill({ json: fixtures[path] ?? {} });
   });
@@ -189,8 +199,11 @@ try {
     el.value = '6'; // 20x (50ms)
     el.dispatchEvent(new Event('input'));
   });
-  await waitForPrice('1.10400');
-  await click('replay-play-btn'); // Pause at 09:29:00 with 1.10400
+  await page.waitForFunction(() => {
+    if (document.getElementById('rp-bid-price')?.innerText !== '1.10400') return false;
+    document.getElementById('replay-play-btn')?.click();
+    return true;
+  }); // Pause synchronously at 09:29:00 with 1.10400 without IPC overshoot
   assert.match(await field('replay-cursor-info').innerText(), /2026-01-02 09:29:00/);
 
   for (const tf of ['15m', '30m', '1h', '4h', '1D', '5m']) {
@@ -290,6 +303,40 @@ try {
   }, { timeout: 5000 });
   const elapsed = Date.now() - t0;
   assert.ok(elapsed < 4000, `Expected >= 10 5m candles in < 4s at 100x, took ${elapsed}ms`);
+  await click('replay-play-btn');
+  await click('replay-exit-btn');
+
+  // ---- Scenario 6: Open simulator position + SL/TP pills + Trades ledger at 100x with dense ticks ----
+  useTickMode = true;
+  denseTickMode = true;
+  await click('replay-toggle-btn');
+  await field('replay-date').fill('2026-01-02');
+  await field('replay-time').fill('11:00');
+  await click('replay-go');
+  await field('replay-cursor-info').waitFor();
+  await click('rp-buy-btn');
+  await click('rp-sltp-btn');
+  await field('rp-sl-input').fill('1.09500');
+  await field('rp-tp-input').fill('1.10220');
+  await click('rp-sltp-apply-btn');
+  await click('rp-trades-btn');
+  await page.locator('.rp-pill-entry').waitFor();
+  await page.locator('.rp-pill-sl').waitFor();
+  await page.locator('.rp-pill-tp').waitFor();
+  await page.locator('#rp-trades-list .rp-trade-card').first().waitFor();
+  await field('replay-speed-slider').evaluate(el => {
+    el.value = '8'; // 100x
+    el.dispatchEvent(new Event('input'));
+  });
+  const tradeT0 = Date.now();
+  await click('replay-play-btn');
+  await page.waitForFunction(
+    () => document.getElementById('rp-tab-open')?.textContent?.includes('(0)'),
+    { timeout: 6000 },
+  );
+  const tradeElapsed = Date.now() - tradeT0;
+  assert.ok(tradeElapsed < 4000, `Expected 100x replay with open trade & ledger in < 4s, took ${tradeElapsed}ms`);
+  assert.match(await field('rp-tab-history').innerText(), /Trade History \(1\)/);
   await click('replay-play-btn');
   await click('replay-exit-btn');
 

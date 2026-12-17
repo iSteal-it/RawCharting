@@ -519,6 +519,10 @@ export class ReplayAccountSimulator {
     });
   }
 
+  hasActiveTrades(): boolean {
+    return this.openPositions.length > 0 || this.pending.length > 0;
+  }
+
   pendingOrders() { return this.pending.map(p=>({...p})); }
 
   cancelPending(id:number) {
@@ -819,6 +823,297 @@ export class ReplayAccountSimulator {
     }
   }
 
+  private isMarginLevelAtOrBelowStopOut(): boolean {
+    if (this.openPositions.length === 0) return false;
+    let floatingGrossUsd = 0;
+    let floatingSwapUsd = 0;
+    let usedMargin = 0;
+    for (const p of this.openPositions) {
+      floatingGrossUsd += p.floatingGrossUsd;
+      floatingSwapUsd += p.swapUsd;
+      usedMargin += p.marginUsd;
+    }
+    const roundedUsedMargin = roundCents(usedMargin);
+    if (!(roundedUsedMargin > 0)) return false;
+    const equity = roundCents(this.balance + floatingGrossUsd + floatingSwapUsd);
+    const marginLevelPct = Math.round((equity / roundedUsedMargin) * 1000) / 10;
+    return marginLevelPct <= 50;
+  }
+
+  private enforceStopOut(
+    cleanSym: string,
+    closeTime: number,
+    closeBid: number,
+    askOverride: number | null | undefined,
+    lookupRate: QuoteRateLookup,
+    closedNow: ReplayClosedTrade[],
+  ): void {
+    while (this.openPositions.length > 0 && this.isMarginLevelAtOrBelowStopOut()) {
+      let worst = this.openPositions[0];
+      for (let i = 1; i < this.openPositions.length; i += 1) {
+        if (this.openPositions[i].netPnlUsd < worst.netPnlUsd) {
+          worst = this.openPositions[i];
+        }
+      }
+      const closed = this.closePosition(worst.id, {
+        reason: 'SO',
+        closeTime,
+        currentBid: worst.cleanSymbol === cleanSym ? closeBid : undefined,
+        askOverride: worst.cleanSymbol === cleanSym ? askOverride : undefined,
+        lookupRate,
+      });
+      if (closed) closedNow.push(closed);
+      else break;
+    }
+  }
+
+  private evaluatePositionMarketStep(
+    pos: ReplayPosition,
+    spec: InstrumentSpec,
+    spread: number,
+    currDay: number,
+    bar: OHLCV,
+    params: {
+      isLiveStream?: boolean;
+      isBarStep: boolean;
+      skipGapCheck?: boolean;
+      askOverride?: number | null;
+      lookupRate: QuoteRateLookup;
+    },
+  ): { closed: ReplayClosedTrade | null; active: boolean } {
+    if (bar.time < pos.openedOnBarTime) {
+      return { closed: null, active: false };
+    }
+    pos.digits = spec.digits;
+
+    // 1) Swap rollover across MT5 server NY 17:00 boundaries
+    if (!params.isLiveStream && bar.time < pos.lastSwapTime) {
+      // Rewound earlier in history: re-anchor swap clock safely without double charging
+      pos.lastSwapDay = currDay;
+      pos.lastSwapTime = bar.time;
+    } else if (currDay > pos.lastSwapDay) {
+      let addedSwap = 0;
+      const ratePerLot =
+        this.config.useBrokerMarketSpecs && spec.hasBrokerSpec
+          ? computeBrokerSwapPerLotNightUsd(pos.side, pos.openPrice, bar.close, spec, params.lookupRate)
+          : (pos.side === 'BUY' ? this.config.swapLongPerLot : this.config.swapShortPerLot);
+      for (let d = pos.lastSwapDay + 1; d <= currDay; d += 1) {
+        const mult = swapMultiplierForServerDay(d, spec.is7DayMarket, spec.swapRollover3Days);
+        if (mult > 0 && ratePerLot !== 0) {
+          addedSwap += mult * ratePerLot * pos.lots;
+        }
+      }
+      if (addedSwap !== 0) {
+        pos.swapUsd = roundCents(pos.swapUsd + addedSwap);
+      }
+      pos.lastSwapDay = currDay;
+      pos.lastSwapTime = bar.time;
+    }
+
+    // 2) SL / TP hit checks (respecting order open time so historical wicks never pre-fill)
+    const isRewoundBackward = !params.isLiveStream && bar.time < pos.lastEvaluatedBarTime;
+    if (isRewoundBackward) {
+      pos.lastGapCheckedBarTime = Math.min(pos.lastGapCheckedBarTime ?? bar.time, bar.time);
+      pos.lastStepCheckedBarTime = Math.min(pos.lastStepCheckedBarTime ?? bar.time, bar.time);
+      pos.lastEvaluatedBid = bar.close;
+    }
+
+    const lastGapTime = pos.lastGapCheckedBarTime ?? pos.openedOnBarTime;
+    const lastStepTime = pos.lastStepCheckedBarTime ?? pos.openedOnBarTime;
+    let hit: { reason: TradeCloseReason; price: number } | null = null;
+
+    if (!params.skipGapCheck && bar.time > pos.openedOnBarTime && bar.time > lastGapTime) {
+      pos.lastGapCheckedBarTime = bar.time;
+      // Check gap open first
+      if (pos.side === 'BUY') {
+        if (pos.sl !== null && bar.open <= pos.sl) {
+          hit = { reason: 'SL', price: bar.open };
+        } else if (pos.tp !== null && bar.open >= pos.tp) {
+          hit = { reason: 'TP', price: bar.open };
+        }
+      } else {
+        const openAsk = bar.open + spread;
+        if (pos.sl !== null && openAsk >= pos.sl) {
+          hit = { reason: 'SL', price: openAsk };
+        } else if (pos.tp !== null && openAsk <= pos.tp) {
+          hit = { reason: 'TP', price: openAsk };
+        }
+      }
+    }
+
+    // Tick-to-tick path check (accurate intrabar fills + safe on the candle where order was placed)
+    if (!hit) {
+      const prevBid = pos.lastEvaluatedBid;
+      const minBid = prevBid < bar.close ? prevBid : bar.close;
+      const maxBid = prevBid > bar.close ? prevBid : bar.close;
+      if (pos.side === 'BUY') {
+        if (pos.sl !== null && minBid <= pos.sl) {
+          hit = { reason: 'SL', price: pos.sl };
+        } else if (pos.tp !== null && maxBid >= pos.tp) {
+          hit = { reason: 'TP', price: pos.tp };
+        }
+      } else {
+        const minAsk = minBid + spread;
+        const maxAsk = maxBid + spread;
+        if (pos.sl !== null && maxAsk >= pos.sl) {
+          hit = { reason: 'SL', price: pos.sl };
+        } else if (pos.tp !== null && minAsk <= pos.tp) {
+          hit = { reason: 'TP', price: pos.tp };
+        }
+      }
+    }
+
+    // When a later candle completes (`Step` or fast batched play), test its full [low, high] path
+    if (!hit && params.isBarStep && bar.time > pos.openedOnBarTime && bar.time > lastStepTime) {
+      pos.lastStepCheckedBarTime = bar.time;
+      hit = this.checkBarHighLowHit(pos, bar, spread);
+    }
+
+    pos.lastEvaluatedBarTime = params.isLiveStream
+      ? Math.max(pos.lastEvaluatedBarTime, bar.time)
+      : bar.time;
+    pos.lastEvaluatedBid = bar.close;
+
+    if (hit) {
+      const closed = this.closePosition(pos.id, {
+        reason: hit.reason,
+        exitPrice: hit.price,
+        closeTime: bar.time,
+        currentBid: bar.close,
+        askOverride: params.askOverride,
+        lookupRate: params.lookupRate,
+      });
+      return { closed, active: true };
+    }
+
+    // 3) Revalue floating P&L & margin
+    const markPrice = pos.side === 'BUY' ? bar.close : roundToDigits(bar.close + spread, spec.digits);
+    pos.currentPrice = markPrice;
+    // Move the stop only after checking the prior price path against the old stop.
+    const trail = pos.plan?.trail;
+    if (trail && params.isLiveStream && params.skipGapCheck) {
+      const sign = pos.side === 'BUY' ? 1 : -1;
+      if ((markPrice - pos.openPrice) * sign >= trail) {
+        const stop = roundToDigits(markPrice - trail * sign, pos.digits);
+        if ((!pos.sl || (stop - pos.sl) * sign > 0) && (markPrice - stop) * sign > 0) pos.sl = stop;
+      }
+    }
+    pos.floatingGrossUsd = roundCents(
+      computeGrossPnlUsd(pos.side, pos.lots, pos.openPrice, markPrice, spec, bar.close, params.lookupRate),
+    );
+    pos.netPnlUsd = roundCents(pos.floatingGrossUsd + pos.swapUsd - pos.commissionUsd);
+    return { closed: null, active: true };
+  }
+
+  /**
+   * Evaluate a chronological batch of intrabar replay quotes in a single pass with
+   * cached specs/rates and a single trailing `notify()` instead of per-quote UI repaints.
+   */
+  processReplayQuotes(
+    quotes: readonly { time: number; price: number }[],
+    params: {
+      symbol: string;
+      digits?: number | null;
+      askOverride?: number | null;
+      lookupRate: QuoteRateLookup;
+    },
+  ): ReplayClosedTrade[] {
+    if (quotes.length === 0) return [];
+    const cleanSym = normalizeBrokerSymbol(params.symbol);
+    const lastQuote = quotes[quotes.length - 1];
+    if (this.openPositions.length === 0) {
+      this.lastBidBySymbol.set(cleanSym, lastQuote.price);
+      this.lastTimeBySymbol.set(cleanSym, lastQuote.time);
+      return [];
+    }
+
+    const matching: ReplayPosition[] = [];
+    for (const p of this.openPositions) {
+      if (p.cleanSymbol === cleanSym) matching.push(p);
+    }
+    if (matching.length === 0) {
+      this.lastBidBySymbol.set(cleanSym, lastQuote.price);
+      this.lastTimeBySymbol.set(cleanSym, lastQuote.time);
+      return [];
+    }
+
+    const rateCache = new Map<string, number | null | undefined>();
+    const cachedLookup: QuoteRateLookup = (pair: string) => {
+      if (rateCache.has(pair)) return rateCache.get(pair);
+      const val = params.lookupRate(pair);
+      rateCache.set(pair, val);
+      return val;
+    };
+
+    const specs = matching.map((pos) => resolveInstrumentSpec(pos.symbol, params.digits ?? pos.digits));
+    const spreads = specs.map((spec) =>
+      params.askOverride !== undefined && params.askOverride !== null
+        ? null
+        : this.getSpreadPrice(spec),
+    );
+    const alive = matching.map(() => true);
+    let aliveCount = matching.length;
+    const scratchBar: OHLCV = { time: 0, open: 0, high: 0, low: 0, close: 0 };
+    const evalParams = {
+      isBarStep: false,
+      skipGapCheck: true,
+      askOverride: params.askOverride,
+      lookupRate: cachedLookup,
+    };
+    const closedNow: ReplayClosedTrade[] = [];
+    let lastRevaluedIdx = -1;
+    let lastNotifiedIdx = -1;
+
+    for (let i = 0; i < quotes.length; i += 1) {
+      const q = quotes[i];
+      this.lastBidBySymbol.set(cleanSym, q.price);
+      this.lastTimeBySymbol.set(cleanSym, q.time);
+      if (aliveCount === 0) continue;
+
+      scratchBar.time = q.time;
+      scratchBar.open = q.price;
+      scratchBar.high = q.price;
+      scratchBar.low = q.price;
+      scratchBar.close = q.price;
+      const currDay = serverRolloverDayIndex(q.time);
+
+      for (let j = 0; j < matching.length; j += 1) {
+        if (!alive[j]) continue;
+        const pos = matching[j];
+        const spec = specs[j];
+        const spread = spreads[j] ?? this.getSpreadPrice(spec, q.price, params.askOverride);
+        const stepRes = this.evaluatePositionMarketStep(pos, spec, spread, currDay, scratchBar, evalParams);
+        if (stepRes.closed) {
+          closedNow.push(stepRes.closed);
+          alive[j] = false;
+          aliveCount -= 1;
+          lastNotifiedIdx = i;
+        } else if (stepRes.active) {
+          lastRevaluedIdx = i;
+        }
+      }
+
+      if (this.openPositions.length > 0) {
+        const beforeStopOutLen = closedNow.length;
+        this.enforceStopOut(cleanSym, q.time, q.price, params.askOverride, cachedLookup, closedNow);
+        if (closedNow.length > beforeStopOutLen) {
+          lastNotifiedIdx = i;
+          for (let j = 0; j < matching.length; j += 1) {
+            if (alive[j] && !this.openPositions.includes(matching[j])) {
+              alive[j] = false;
+              aliveCount -= 1;
+            }
+          }
+        }
+      }
+    }
+
+    if (this.openPositions.length > 0 && lastRevaluedIdx > lastNotifiedIdx) {
+      this.notify(undefined, false);
+    }
+    return closedNow;
+  }
+
   /**
    * Process a replay tick or completed bar: charge overnight swap rollovers across NY 17:00,
    * execute SL/TP hits cleanly without look-ahead, revalue equity/margin, and enforce 50% stop-out.
@@ -833,6 +1128,7 @@ export class ReplayAccountSimulator {
       skipGapCheck?: boolean;
       skipOlderThanOpen?: boolean;
       askOverride?: number | null;
+      notify?: boolean;
       lookupRate: QuoteRateLookup;
     },
   ): ReplayClosedTrade[] {
@@ -899,153 +1195,21 @@ export class ReplayAccountSimulator {
 
     const closedNow: ReplayClosedTrade[] = [];
     const matching = this.openPositions.filter((p) => p.cleanSymbol === cleanSym);
+    const currDay = serverRolloverDayIndex(bar.time);
 
     for (const pos of matching) {
-      if (bar.time < pos.openedOnBarTime) {
-        continue;
-      }
       const spec = resolveInstrumentSpec(pos.symbol, params.digits ?? pos.digits);
-      pos.digits = spec.digits;
       const spread = this.getSpreadPrice(spec, bar.close, params.askOverride);
-
-      // 1) Swap rollover across MT5 server NY 17:00 boundaries
-      const currDay = serverRolloverDayIndex(bar.time);
-      if (!params.isLiveStream && bar.time < pos.lastSwapTime) {
-        // Rewound earlier in history: re-anchor swap clock safely without double charging
-        pos.lastSwapDay = currDay;
-        pos.lastSwapTime = bar.time;
-      } else if (currDay > pos.lastSwapDay) {
-        let addedSwap = 0;
-        const ratePerLot =
-          this.config.useBrokerMarketSpecs && spec.hasBrokerSpec
-            ? computeBrokerSwapPerLotNightUsd(pos.side, pos.openPrice, bar.close, spec, params.lookupRate)
-            : (pos.side === 'BUY' ? this.config.swapLongPerLot : this.config.swapShortPerLot);
-        for (let d = pos.lastSwapDay + 1; d <= currDay; d += 1) {
-          const mult = swapMultiplierForServerDay(d, spec.is7DayMarket, spec.swapRollover3Days);
-          if (mult > 0 && ratePerLot !== 0) {
-            addedSwap += mult * ratePerLot * pos.lots;
-          }
-        }
-        if (addedSwap !== 0) {
-          pos.swapUsd = roundCents(pos.swapUsd + addedSwap);
-        }
-        pos.lastSwapDay = currDay;
-        pos.lastSwapTime = bar.time;
-      }
-
-      // 2) SL / TP hit checks (respecting order open time so historical wicks never pre-fill)
-      const isRewoundBackward = !params.isLiveStream && bar.time < pos.lastEvaluatedBarTime;
-      if (isRewoundBackward) {
-        pos.lastGapCheckedBarTime = Math.min(pos.lastGapCheckedBarTime ?? bar.time, bar.time);
-        pos.lastStepCheckedBarTime = Math.min(pos.lastStepCheckedBarTime ?? bar.time, bar.time);
-        pos.lastEvaluatedBid = bar.close;
-      }
-
-      const lastGapTime = pos.lastGapCheckedBarTime ?? pos.openedOnBarTime;
-      const lastStepTime = pos.lastStepCheckedBarTime ?? pos.openedOnBarTime;
-      let hit: { reason: TradeCloseReason; price: number } | null = null;
-
-      if (!params.skipGapCheck && bar.time > pos.openedOnBarTime && bar.time > lastGapTime) {
-        pos.lastGapCheckedBarTime = bar.time;
-        // Check gap open first
-        if (pos.side === 'BUY') {
-          if (pos.sl !== null && bar.open <= pos.sl) {
-            hit = { reason: 'SL', price: bar.open };
-          } else if (pos.tp !== null && bar.open >= pos.tp) {
-            hit = { reason: 'TP', price: bar.open };
-          }
-        } else {
-          const openAsk = bar.open + spread;
-          if (pos.sl !== null && openAsk >= pos.sl) {
-            hit = { reason: 'SL', price: openAsk };
-          } else if (pos.tp !== null && openAsk <= pos.tp) {
-            hit = { reason: 'TP', price: openAsk };
-          }
-        }
-      }
-
-      // Tick-to-tick path check (accurate intrabar fills + safe on the candle where order was placed)
-      if (!hit) {
-        const prevBid = pos.lastEvaluatedBid;
-        const minBid = Math.min(prevBid, bar.close);
-        const maxBid = Math.max(prevBid, bar.close);
-        if (pos.side === 'BUY') {
-          if (pos.sl !== null && minBid <= pos.sl) {
-            hit = { reason: 'SL', price: pos.sl };
-          } else if (pos.tp !== null && maxBid >= pos.tp) {
-            hit = { reason: 'TP', price: pos.tp };
-          }
-        } else {
-          const minAsk = minBid + spread;
-          const maxAsk = maxBid + spread;
-          if (pos.sl !== null && maxAsk >= pos.sl) {
-            hit = { reason: 'SL', price: pos.sl };
-          } else if (pos.tp !== null && minAsk <= pos.tp) {
-            hit = { reason: 'TP', price: pos.tp };
-          }
-        }
-      }
-
-      // When a later candle completes (`Step` or fast batched play), test its full [low, high] path
-      if (!hit && params.isBarStep && bar.time > pos.openedOnBarTime && bar.time > lastStepTime) {
-        pos.lastStepCheckedBarTime = bar.time;
-        hit = this.checkBarHighLowHit(pos, bar, spread);
-      }
-
-      pos.lastEvaluatedBarTime = params.isLiveStream
-        ? Math.max(pos.lastEvaluatedBarTime, bar.time)
-        : bar.time;
-      pos.lastEvaluatedBid = bar.close;
-
-      if (hit) {
-        const closed = this.closePosition(pos.id, {
-          reason: hit.reason,
-          exitPrice: hit.price,
-          closeTime: bar.time,
-          currentBid: bar.close,
-          askOverride: params.askOverride,
-          lookupRate: params.lookupRate,
-        });
-        if (closed) closedNow.push(closed);
-        continue;
-      }
-
-      // 3) Revalue floating P&L & margin
-      const markPrice = pos.side === 'BUY' ? bar.close : roundToDigits(bar.close + spread, spec.digits);
-      pos.currentPrice = markPrice;
-      // Move the stop only after checking the prior price path against the old stop.
-      const trail=pos.plan?.trail;
-      if (trail && params.isLiveStream && params.skipGapCheck) {
-        const sign=pos.side==='BUY'?1:-1;
-        if ((markPrice-pos.openPrice)*sign>=trail) {
-          const stop=roundToDigits(markPrice-trail*sign,pos.digits);
-          if ((!pos.sl || (stop-pos.sl)*sign>0) && (markPrice-stop)*sign>0) pos.sl=stop;
-        }
-      }
-      pos.floatingGrossUsd = roundCents(
-        computeGrossPnlUsd(pos.side, pos.lots, pos.openPrice, markPrice, spec, bar.close, params.lookupRate),
-      );
-      pos.netPnlUsd = roundCents(pos.floatingGrossUsd + pos.swapUsd - pos.commissionUsd);
+      const stepRes = this.evaluatePositionMarketStep(pos, spec, spread, currDay, bar, params);
+      if (stepRes.closed) closedNow.push(stepRes.closed);
     }
 
     // 4) Enforce Stop-Out at Margin Level <= 50%
-    while (this.openPositions.length > 0) {
-      const snap = this.getSnapshot();
-      if (snap.marginLevelPct === null || snap.marginLevelPct > 50) break;
-      const worst = [...this.openPositions].sort((a, b) => a.netPnlUsd - b.netPnlUsd)[0];
-      if (!worst) break;
-      const closed = this.closePosition(worst.id, {
-        reason: 'SO',
-        closeTime: bar.time,
-        currentBid: worst.cleanSymbol === cleanSym ? bar.close : undefined,
-        askOverride: worst.cleanSymbol === cleanSym ? params.askOverride : undefined,
-        lookupRate: params.lookupRate,
-      });
-      if (closed) closedNow.push(closed);
-      else break;
-    }
+    this.enforceStopOut(cleanSym, bar.time, bar.close, params.askOverride, params.lookupRate, closedNow);
 
-    this.notify(undefined, closedNow.length > 0);
+    if (params.notify !== false) {
+      this.notify(undefined, closedNow.length > 0);
+    }
     return closedNow;
   }
 

@@ -118,6 +118,14 @@ export function attachDraggablePanel(opts: DraggablePanelOptions): DraggablePane
     const left = Math.round(clamp(rawLeft, minLeft, maxLeft));
     const top = Math.round(clamp(rawTop, pad, maxTop));
 
+    if (
+      element.dataset.moved === 'true' &&
+      lastAppliedLeft === left &&
+      lastAppliedTop === top
+    ) {
+      return { left, top };
+    }
+
     element.style.left = `${left}px`;
     element.style.top = `${top}px`;
     element.style.bottom = 'auto';

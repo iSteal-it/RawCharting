@@ -92,10 +92,14 @@ export function createReplayTradingController(deps: ReplayTradingDeps): ReplayTr
   const isVisibleFn = () => deps.isPanelVisible?.() ?? deps.isReplayVisible?.() ?? false;
   const isPickingFn = () => deps.isPickingReplayCandle?.() ?? false;
 
+  const SPEC_RETRY_COOLDOWN_MS = 15_000;
+  let specPrefetchRetryAfter = 0;
   const cachedCrossRates = new Map<string, number>();
   const pendingRateFetches = new Set<string>();
+  const failedRateRetryAfter = new Map<string, number>();
   const fetchedSpecSymbols = new Set<string>();
   const pendingSpecSymbols = new Set<string>();
+  const failedSpecRetryAfter = new Map<string, number>();
   const lastKnownBarsByMarket = new Map<string, OHLCV>();
   const latestWatchlistBarBySymbol = new Map<string, OHLCV>();
   const lastLiveBarTimeByMarket = new Map<string, number>();
@@ -200,6 +204,27 @@ export function createReplayTradingController(deps: ReplayTradingDeps): ReplayTr
     syncLedgerUI();
   });
   dom.tradesList.before(ledgerPager.node);
+  let lastBarVisible = false;
+  let lastQuickVisible = false;
+  let lastSltpOptionsSig = '';
+  let lastOpenIdsSig = '';
+  interface OpenPosCardRefs {
+    card: HTMLDivElement;
+    sideEl: HTMLSpanElement;
+    titleEl: HTMLElement;
+    lotsEl: HTMLSpanElement;
+    priceEl: HTMLSpanElement;
+    metaEl: HTMLDivElement;
+    pnlEl: HTMLSpanElement;
+    lastSide?: string;
+    lastTitle?: string;
+    lastLots?: string;
+    lastPrice?: string;
+    lastMeta?: string;
+    lastPnl?: string;
+    lastPnlClass?: string;
+  }
+  const openCardCache = new Map<number, OpenPosCardRefs>();
   let simNotifiedThisStep = false;
   let suppressSimSync = false;
 
@@ -242,6 +267,7 @@ export function createReplayTradingController(deps: ReplayTradingDeps): ReplayTr
 
   function prefetchPairRate(cleanPair: string) {
     if (pendingRateFetches.has(cleanPair) || cachedCrossRates.has(cleanPair)) return;
+    if ((failedRateRetryAfter.get(cleanPair) ?? 0) > Date.now()) return;
     pendingRateFetches.add(cleanPair);
     void api
       .getBars(cleanPair, '1m', 1)
@@ -249,9 +275,14 @@ export function createReplayTradingController(deps: ReplayTradingDeps): ReplayTr
         const last = res.bars?.[res.bars.length - 1];
         if (last && last.close > 0) {
           cachedCrossRates.set(cleanPair, last.close);
+          failedRateRetryAfter.delete(cleanPair);
+        } else {
+          failedRateRetryAfter.set(cleanPair, Date.now() + SPEC_RETRY_COOLDOWN_MS);
         }
       })
-      .catch(() => null)
+      .catch(() => {
+        failedRateRetryAfter.set(cleanPair, Date.now() + SPEC_RETRY_COOLDOWN_MS);
+      })
       .finally(() => {
         pendingRateFetches.delete(cleanPair);
       });
@@ -259,15 +290,18 @@ export function createReplayTradingController(deps: ReplayTradingDeps): ReplayTr
 
   function prefetchAllBrokerSpecs(force = false) {
     if (!force && hasPrefetchedBrokerSpecs) return;
+    if (!force && specPrefetchRetryAfter > Date.now()) return;
     if (force) {
       hasPrefetchedBrokerSpecs = false;
       sharedSpecsPrefetchPromise = null;
+      specPrefetchRetryAfter = 0;
     }
     if (!sharedSpecsPrefetchPromise) {
       sharedSpecsPrefetchPromise = api
         .getSymbolSpecs()
         .then((res) => {
           hasPrefetchedBrokerSpecs = true;
+          specPrefetchRetryAfter = 0;
           setBrokerSymbolSpecs(res.specs);
           for (const sym of Object.keys(res.specs ?? {})) {
             fetchedSpecSymbols.add(normalizeBrokerSymbol(sym));
@@ -275,6 +309,7 @@ export function createReplayTradingController(deps: ReplayTradingDeps): ReplayTr
         })
         .catch(() => {
           sharedSpecsPrefetchPromise = null;
+          specPrefetchRetryAfter = Date.now() + SPEC_RETRY_COOLDOWN_MS;
         });
     }
     void sharedSpecsPrefetchPromise.then(() => {
@@ -289,15 +324,19 @@ export function createReplayTradingController(deps: ReplayTradingDeps): ReplayTr
     const clean = normalizeBrokerSymbol(raw);
     if (!clean || pendingSpecSymbols.has(clean)) return;
     if (fetchedSpecSymbols.has(clean) && getBrokerSymbolSpec(raw)) return;
+    if ((failedSpecRetryAfter.get(clean) ?? 0) > Date.now()) return;
     pendingSpecSymbols.add(clean);
     void api
       .getSymbolSpec(raw)
       .then((spec) => {
         setBrokerSymbolSpec(spec);
         fetchedSpecSymbols.add(clean);
+        failedSpecRetryAfter.delete(clean);
         syncUI();
       })
-      .catch(() => null)
+      .catch(() => {
+        failedSpecRetryAfter.set(clean, Date.now() + SPEC_RETRY_COOLDOWN_MS);
+      })
       .finally(() => {
         pendingSpecSymbols.delete(clean);
       });
@@ -753,14 +792,20 @@ export function createReplayTradingController(deps: ReplayTradingDeps): ReplayTr
       forcePopulateInputs = true;
     }
 
-    dom.sltpTargetSelect.innerHTML = '';
-    for (const opt of options) {
-      const o = document.createElement('option');
-      o.value = opt.value;
-      o.textContent = opt.label;
-      dom.sltpTargetSelect.appendChild(o);
+    const optionsSig = options.map((o) => `${o.value}\0${o.label}`).join('\n');
+    if (optionsSig !== lastSltpOptionsSig) {
+      lastSltpOptionsSig = optionsSig;
+      dom.sltpTargetSelect.innerHTML = '';
+      for (const opt of options) {
+        const o = document.createElement('option');
+        o.value = opt.value;
+        o.textContent = opt.label;
+        dom.sltpTargetSelect.appendChild(o);
+      }
     }
-    dom.sltpTargetSelect.value = sltpTargetValue;
+    if (dom.sltpTargetSelect.value !== sltpTargetValue) {
+      dom.sltpTargetSelect.value = sltpTargetValue;
+    }
 
     const targetPos =
       sltpTargetValue !== 'preset'
@@ -864,6 +909,7 @@ export function createReplayTradingController(deps: ReplayTradingDeps): ReplayTr
       pagerSignature = signature;
     }
     if (activeLedgerTab === 'pending') {
+      lastOpenIdsSig = '';
       const shown = orders.slice(range.start, range.end);
       const key = signature + JSON.stringify(shown);
       if (lastLedgerListSig === key) return;
@@ -894,6 +940,8 @@ export function createReplayTradingController(deps: ReplayTradingDeps): ReplayTr
     }
     if (activeLedgerTab === 'open') {
       if (snap.openPositions.length === 0) {
+        lastOpenIdsSig = '';
+        openCardCache.clear();
         const emptySig = `open:empty:${mode}`;
         if (lastLedgerListSig === emptySig) return;
         lastLedgerListSig = emptySig;
@@ -906,43 +954,110 @@ export function createReplayTradingController(deps: ReplayTradingDeps): ReplayTr
       }
       const shown = snap.openPositions.slice(range.start, range.end);
       let openSig = signature;
+      let idsSig = signature + ':';
       for (const pos of shown) {
         openSig += `${pos.id}:${pos.currentPrice}:${pos.netPnlUsd}:${pos.sl ?? ''}:${pos.tp ?? ''}:${pos.swapUsd}:${pos.marginUsd};`;
+        idsSig += `${pos.id},`;
       }
       if (lastLedgerListSig === openSig) return;
       lastLedgerListSig = openSig;
 
-      const frag = document.createDocumentFragment();
+      const needsMount = lastOpenIdsSig !== idsSig;
+      if (needsMount) {
+        const liveIds = new Set(snap.openPositions.map((p) => p.id));
+        for (const cachedId of openCardCache.keys()) {
+          if (!liveIds.has(cachedId)) openCardCache.delete(cachedId);
+        }
+      }
+
+      const frag = needsMount ? document.createDocumentFragment() : null;
       for (const pos of shown) {
-        const card = document.createElement('div');
-        card.className = 'rp-trade-card';
+        let refs = openCardCache.get(pos.id);
+        if (!refs) {
+          const card = document.createElement('div');
+          card.className = 'rp-trade-card';
+          const left = document.createElement('div');
+          left.className = 'rp-tc-left';
+          const top = document.createElement('div');
+          top.className = 'rp-tc-top';
+          const sideEl = document.createElement('span');
+          const titleEl = document.createElement('strong');
+          const lotsEl = document.createElement('span');
+          const priceEl = document.createElement('span');
+          top.append(sideEl, titleEl, lotsEl, priceEl);
+          const metaEl = document.createElement('div');
+          metaEl.className = 'rp-tc-meta';
+          left.append(top, metaEl);
+
+          const right = document.createElement('div');
+          right.className = 'rp-tc-right';
+          const pnlEl = document.createElement('span');
+          const editBtn = document.createElement('button');
+          editBtn.className = 'rp-btn';
+          editBtn.type = 'button';
+          editBtn.dataset.action = 'edit';
+          editBtn.dataset.posId = String(pos.id);
+          editBtn.textContent = 'SL/TP';
+          const closeBtn = document.createElement('button');
+          closeBtn.className = 'rp-btn rp-danger-outline';
+          closeBtn.type = 'button';
+          closeBtn.dataset.action = 'close';
+          closeBtn.dataset.posId = String(pos.id);
+          closeBtn.textContent = 'Close';
+          right.append(pnlEl, editBtn, closeBtn);
+          card.append(left, right);
+
+          refs = { card, sideEl, titleEl, lotsEl, priceEl, metaEl, pnlEl };
+          openCardCache.set(pos.id, refs);
+        }
+
+        if (refs.lastSide !== pos.side) {
+          refs.lastSide = pos.side;
+          refs.sideEl.className = `rp-side-badge ${pos.side.toLowerCase()}`;
+          refs.sideEl.textContent = pos.side;
+        }
+        const titleTxt = `#${pos.id} ${pos.cleanSymbol}`;
+        if (refs.lastTitle !== titleTxt) {
+          refs.lastTitle = titleTxt;
+          refs.titleEl.textContent = titleTxt;
+        }
+        const lotsTxt = `${pos.lots.toFixed(2)} lot`;
+        if (refs.lastLots !== lotsTxt) {
+          refs.lastLots = lotsTxt;
+          refs.lotsEl.textContent = lotsTxt;
+        }
+        const priceTxt = `@ ${formatPrice(pos.openPrice, pos.digits)} → ${formatPrice(pos.currentPrice, pos.digits)}`;
+        if (refs.lastPrice !== priceTxt) {
+          refs.lastPrice = priceTxt;
+          refs.priceEl.textContent = priceTxt;
+        }
         const slTxt = pos.sl !== null ? formatPrice(pos.sl, pos.digits) : '--';
         const tpTxt = pos.tp !== null ? formatPrice(pos.tp, pos.digits) : '--';
-        const pnlClass = pos.netPnlUsd >= 0 ? 'pos' : 'neg';
-
-        card.innerHTML = `
-          <div class="rp-tc-left">
-            <div class="rp-tc-top">
-              <span class="rp-side-badge ${pos.side.toLowerCase()}">${pos.side}</span>
-              <strong>#${pos.id} ${pos.cleanSymbol}</strong>
-              <span>${pos.lots.toFixed(2)} lot</span>
-              <span>@ ${formatPrice(pos.openPrice, pos.digits)} → ${formatPrice(pos.currentPrice, pos.digits)}</span>
-            </div>
-            <div class="rp-tc-meta">
-              SL: ${slTxt} · TP: ${tpTxt} · Comm: -$${pos.commissionUsd.toFixed(2)} · Swap: ${formatUsdSigned(pos.swapUsd)} · Margin: $${pos.marginUsd.toFixed(2)}
-            </div>
-          </div>
-          <div class="rp-tc-right">
-            <span class="rp-tc-pnl ${pnlClass}">${formatUsdSigned(pos.netPnlUsd)}</span>
-            <button class="rp-btn" type="button" data-action="edit" data-pos-id="${pos.id}">SL/TP</button>
-            <button class="rp-btn rp-danger-outline" type="button" data-action="close" data-pos-id="${pos.id}">Close</button>
-          </div>
-        `;
-        frag.appendChild(card);
+        const metaTxt = `SL: ${slTxt} · TP: ${tpTxt} · Comm: -$${pos.commissionUsd.toFixed(2)} · Swap: ${formatUsdSigned(pos.swapUsd)} · Margin: $${pos.marginUsd.toFixed(2)}`;
+        if (refs.lastMeta !== metaTxt) {
+          refs.lastMeta = metaTxt;
+          refs.metaEl.textContent = metaTxt;
+        }
+        const pnlClass = `rp-tc-pnl ${pos.netPnlUsd >= 0 ? 'pos' : 'neg'}`;
+        if (refs.lastPnlClass !== pnlClass) {
+          refs.lastPnlClass = pnlClass;
+          refs.pnlEl.className = pnlClass;
+        }
+        const pnlTxt = formatUsdSigned(pos.netPnlUsd);
+        if (refs.lastPnl !== pnlTxt) {
+          refs.lastPnl = pnlTxt;
+          refs.pnlEl.textContent = pnlTxt;
+        }
+        if (frag) frag.appendChild(refs.card);
       }
-      dom.tradesList.replaceChildren(frag);
+      if (frag) {
+        lastOpenIdsSig = idsSig;
+        dom.tradesList.replaceChildren(frag);
+      }
       return;
     }
+
+    lastOpenIdsSig = '';
 
     if (snap.closedTrades.length === 0) {
       const emptySig = 'history:empty';
@@ -1014,10 +1129,15 @@ export function createReplayTradingController(deps: ReplayTradingDeps): ReplayTr
       dom.quickTradeEl?.classList.toggle('hidden', !visible);
     }
 
-    if (visible) {
+    if (visible && !lastBarVisible) {
       barDrag.syncPosition();
+    }
+    lastBarVisible = visible;
+    const quickVisible = visible && dom.quickTradeEl !== null && !dom.quickTradeEl.classList.contains('hidden');
+    if (quickVisible && !lastQuickVisible) {
       quickTradeDrag?.syncPosition();
     }
+    lastQuickVisible = quickVisible;
 
     dom.balText.textContent = formatUsd(snap.balance);
     dom.eqText.textContent = formatUsd(snap.equity);
@@ -1485,23 +1605,19 @@ export function createReplayTradingController(deps: ReplayTradingDeps): ReplayTr
     onReplayTick: (quotes?: readonly { time: number; price: number }[] | null) => {
       if (mode !== 'replay') return;
       const market = deps.getMarket();
-      if (quotes && quotes.length > 1 && (simulator.getSnapshot().openPositions.length > 0 || simulator.pendingOrders().length > 0)) {
+      if (quotes && quotes.length > 0 && simulator.hasActiveTrades()) {
         simNotifiedThisStep = false;
-        for (const q of quotes) {
-          simulator.processMarketBar(
-            { time: q.time, open: q.price, high: q.price, low: q.price, close: q.price },
-            {
-              skipGapCheck: true,
-              symbol: market.symbol,
-              digits: market.digits,
-              isBarStep: false,
-              lookupRate,
-            },
-          );
+        suppressSimSync = true;
+        try {
+          simulator.processReplayQuotes(quotes, {
+            symbol: market.symbol,
+            digits: market.digits,
+            lookupRate,
+          });
+        } finally {
+          suppressSimSync = false;
         }
-        if (!simNotifiedThisStep) {
-          syncUI();
-        }
+        syncUI();
         return;
       }
       const bar = resolveCurrentBar();
@@ -1547,8 +1663,11 @@ export function createReplayTradingController(deps: ReplayTradingDeps): ReplayTr
       clearBrokerSymbolSpecs();
       fetchedSpecSymbols.clear();
       pendingSpecSymbols.clear();
+      failedSpecRetryAfter.clear();
       cachedCrossRates.clear();
       pendingRateFetches.clear();
+      failedRateRetryAfter.clear();
+      specPrefetchRetryAfter = 0;
       if (isVisibleFn() || simulator.getSnapshot().openPositions.length > 0) {
         prefetchAllBrokerSpecs(true);
         const market = deps.getMarket();

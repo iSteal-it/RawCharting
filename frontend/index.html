@@ -467,6 +467,15 @@
                 </button>
               </div>
 
+              <form id="replay-date-form" class="rp-row rp-date">
+                <label for="replay-date">Start</label>
+                <input id="replay-date" type="date" required aria-label="Replay date" min="1970-01-01">
+                <input id="replay-time" type="time" required aria-label="Replay time" value="00:00">
+                <span id="replay-zone"></span>
+                <button id="replay-go" class="rp-btn rp-btn-play" type="submit">Go to</button>
+                <span id="replay-progress" role="status"></span>
+              </form>
+
               <div class="rp-row rp-row-trading">
                 <button id="rp-account-btn" class="rp-account-chip" type="button" title="Edit Balance, Commission, Leverage &amp; Swap Settings">
                   <span class="rp-acc-kv"><span>Bal</span><strong id="rp-bal-text">$1,000.00</strong></span>

@@ -699,13 +699,16 @@ export function expectedNy17OffsetMs(utcMs: number = Date.now()): number {
   return (utcMs >= dstStart && utcMs < dstEnd ? 3 : 2) * 3_600_000;
 }
 
-export function serverRolloverDayIndex(utcMs: number): number {
+export function brokerOffsetAt(utcMs: number): number {
   const nowNy17 = expectedNy17OffsetMs(Date.now());
-  const offset =
+  return (
     activeBrokerOffsetMs !== null && activeBrokerOffsetMs !== nowNy17
       ? activeBrokerOffsetMs
-      : expectedNy17OffsetMs(utcMs);
-  return Math.floor((utcMs + offset) / 86_400_000);
+      : expectedNy17OffsetMs(utcMs));
+}
+
+export function serverRolloverDayIndex(utcMs: number): number {
+  return Math.floor((utcMs + brokerOffsetAt(utcMs)) / 86_400_000);
 }
 
 /**

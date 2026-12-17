@@ -762,6 +762,16 @@ async def get_bars(
         bridge.end_chart_request()
 
 
+@app.get("/api/replay/ticks")
+async def replay_ticks(symbol: str, from_ms: int = Query(ge=0), to_ms: int = Query(gt=0)):
+    if not 0 < to_ms - from_ms <= 3_600_000:
+        raise HTTPException(status_code=400, detail="Invalid replay tick window")
+    try:
+        return await bridge.run(bridge.replay_ticks_sync, symbol, from_ms, to_ms)
+    except RawChartingMT5Error as exc:
+        raise HTTPException(status_code=503, detail={"code": exc.code, "message": exc.message})
+
+
 @app.get("/api/trade-history")
 async def get_trade_history(
     request: Request,

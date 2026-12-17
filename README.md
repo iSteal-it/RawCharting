@@ -1,4 +1,4 @@
-# RawCharting v1.4.0 — Free Minimalist TradingView Alternative with AI Copilot, Bar Replay, Trade Journal & MT5 Bridge
+# RawCharting v1.4.1 — Free Minimalist TradingView Alternative with AI Copilot, Bar Replay, Trade Journal & MT5 Bridge
 
 > **100% free, open-source, lightweight TradingView alternative for Windows — built for MetaTrader 5 (MT5) traders.** Includes live MT5 streaming & direct order execution, free candle & bar replay, backtesting & Live Demo simulator, AI chart analysis copilot, Pine Script v5/v6 indicators, multi-chart synced layouts, SQLite FTS5 Trade Journal & analytics, price alerts, rich chart notes, and live market news — with zero subscriptions or paywalls.
 
@@ -9,6 +9,7 @@
 ## Table of Contents
 
 - [Why Choose RawCharting?](#why-choose-rawcharting)
+- [What's New in v1.4.1](#whats-new-in-v141)
 - [What's New in v1.4.0](#whats-new-in-v140)
 - [Complete Feature List](#complete-feature-list)
   - [Pro Charting, Timeframes & Pine Script (v5 / v6)](#1-pro-charting-timeframes--pine-script-v5--v6)
@@ -42,6 +43,12 @@ Most modern charting platforms gate essential workflows behind costly recurring 
 
 ---
 
+## What's New in v1.4.1
+
+- **Date & Time "Go To" Preload**: Enter any date and time directly in the Replay panel and click **Go To** to preload up to 3,000 prior candles across all starred toolbar timeframes and jump straight to that timestamp.
+- **Real-Market Multi-Timeframe Replay Clock**: Keeps a dedicated replay clock so exact timestamp, live quote price, and half-formed higher-timeframe candles stay synchronized tick-by-tick when switching across timeframes (`5m` → `15m` → `30m` → `1h` → `4h` → `1D` → `5m`), backed by MT5 historical ticks with an explicit `Estimated ticks` badge when tick history is unavailable.
+- **Frame-Paced Fast Replay (`50x` / `100x`)**: Frame-paced playback and compact higher-timeframe sub-bar summaries at `50x`–`100x` keep fast-forwarding smooth and responsive.
+
 ## What's New in v1.4.0
 
 - **Unified `rawcharting.db` Storage & Multi-Profile Namespace Isolation** — Standardized the local SQLite database to `rawcharting.db` (`database/rawcharting.db`) and added automatic per-profile namespace scoping (`RAWCHARTING_DATA_DIR` / `window.rawChartingNamespace`) across browser storage keys so multiple RawCharting profiles never collide in localStorage, journal views, alerts, or simulator sessions.
@@ -74,7 +81,7 @@ Most modern charting platforms gate essential workflows behind costly recurring 
 
 ### 3. Free Candle & Bar Replay + Backtesting & Live Demo Simulator
 
-- **Interactive Bar & Candle Replay**: Pick any historical candle directly on the chart to rewind price action, step forward/backward bar-by-bar, or auto-play from `0.5x` to `100x` speed with deterministic intrabar ticks.
+- **Interactive Bar & Candle Replay**: Pick any historical candle on the chart or use the **Date & Time Go To** selector (preloading up to 3,000 prior candles across starred timeframes), switch seamlessly across timeframes while viewing half-formed candles tick-by-tick, step forward/backward, or auto-play from `0.5x` to `100x` speed with frame-paced MT5 historical ticks (or estimated `1m` fallback).
 - **Paper Trading & Strategy Backtesting**:
   - Place Market, Limit, Stop, and Stop-Limit simulated BUY/SELL orders inside **Replay** mode or **Live Demo** real-time paper-trading mode.
   - Simulates actual MT5 broker specifications: contract size, pip size, tick value, dynamic currency conversion to USD, spreads, swap rates (including triple-swap rollover days and DST schedules), margin requirements, and stop-out protection.
@@ -221,7 +228,7 @@ All personal data stays cleanly separated from application code inside your Wind
 - **Creating a Local/Maintainer Release Package**:
   1. Update `"version"` in `version.json`, `frontend/package.json`, and `frontend/package-lock.json`.
   2. Run **`build_release.bat`** (or `build_release.bat --no-pause`) to compile `frontend/dist/` and package `release/RawCharting-v<version>-win64.zip` cleanly excluding `data/`, `config.json`, `backend/.venv/`, and `frontend/node_modules/`.
-  3. Attach the generated archive to a matching GitHub Release tag (e.g. `v1.4.0`).
+  3. Attach the generated archive to a matching GitHub Release tag (e.g. `v1.4.1`).
 
 ---
 

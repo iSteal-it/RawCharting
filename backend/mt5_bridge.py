@@ -1362,6 +1362,29 @@ class RawChartingMT5Bridge:
             for b, utc_ms in zip(ordered, utc_times)
         ]
 
+    def replay_ticks_sync(self, symbol: str, start: int, end: int) -> list[list]:
+        """Chart prices in MT5 arrival order, including multiple updates per millisecond."""
+        self._ensure_connected_sync()
+        info = self._ensure_symbol_selected_sync(symbol)
+        first = max(0, self._utc_ms_to_server_ms(start))
+        last = max(0, self._utc_ms_to_server_ms(end - 1))
+        ticks = mt5.copy_ticks_range(
+            info.name,
+            datetime.fromtimestamp(first // 1000, tz=timezone.utc),
+            datetime.fromtimestamp(last // 1000 + 1, tz=timezone.utc),
+            mt5.COPY_TICKS_ALL,
+        )
+        if ticks is None or not len(ticks):
+            return []
+        names = set(getattr(ticks.dtype, "names", ()) or ())
+        raw_stamps = ticks["time_msc"].tolist() if "time_msc" in names else [t * 1000 for t in ticks["time"].tolist()]
+        stamps = _batch_server_times_to_utc_ms(
+            raw_stamps, fixed_offset_ms=self._active_fixed_offset_ms(), unit_ms=1,
+        )
+        field = "last" if getattr(info, "chart_mode", 0) == 1 else "bid"
+        return [[ts, price] for ts, price in zip(stamps, ticks[field].tolist())
+                if start <= ts < end and price > 0]
+
     def _get_seconds_bars_sync(
         self,
         symbol: str,

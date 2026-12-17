@@ -63,6 +63,8 @@ export interface AIAssistantDeps {
   toggleIndicatorVisibilityByAI: (id: string, visible: boolean) => Promise<boolean>;
   flushDrawingsSave: () => void;
   syncReplayUI: () => void;
+  replayClock?: { play: (ms?: number) => void; pause: () => void; readonly playing: boolean;
+    readonly point: { time: number } | null };
   setReplayArmed: (armed: boolean) => void;
   getLatestBar: () => OHLCV | null;
   getNewsContext?: () => {
@@ -709,6 +711,16 @@ export function initAIAssistant(host: AIAssistantDeps | {
     return msg;
   }
 
+  function replayState() {
+    const deps = chartHost();
+    const state = deps.chart.replay.state;
+    return {
+      ...state,
+      playing: Boolean(deps.replayClock?.playing || state.playing),
+      cursorTime: deps.replayClock?.point?.time ?? state.cursorTime,
+    };
+  }
+
   function buildChartContext(): Record<string, any> {
     const deps = chartHost();
     const mkt = deps.getActiveMarket();
@@ -739,7 +751,7 @@ export function initAIAssistant(host: AIAssistantDeps | {
       indicators,
       drawing_count: deps.chart.drawings.all().length,
       watchlist: deps.getWatchlist(),
-      replay: deps.chart.replay.state,
+      replay: replayState(),
       ...(deps.getNewsContext ? { news: deps.getNewsContext() } : {}),
     };
   }
@@ -1273,31 +1285,36 @@ export function initAIAssistant(host: AIAssistantDeps | {
             deps.setReplayArmed(false);
             await deps.chart.replay.start({ from: fromMs });
             deps.syncReplayUI();
-            return wrapOk({ state: deps.chart.replay.state });
+            return wrapOk({ state: replayState() });
           }
           if (action === 'play') {
-            deps.chart.replay.play(typeof args.speed_ms === 'number' ? args.speed_ms : 1000);
+            const speed = typeof args.speed_ms === 'number' ? args.speed_ms : 1000;
+            if (deps.replayClock) deps.replayClock.play(speed);
+            else deps.chart.replay.play(speed);
             deps.syncReplayUI();
-            return wrapOk({ state: deps.chart.replay.state });
+            return wrapOk({ state: replayState() });
           }
           if (action === 'pause') {
-            deps.chart.replay.pause();
+            if (deps.replayClock) deps.replayClock.pause();
+            else deps.chart.replay.pause();
             deps.syncReplayUI();
-            return wrapOk({ state: deps.chart.replay.state });
+            return wrapOk({ state: replayState() });
           }
           if (action === 'step') {
+            if (deps.replayClock) deps.replayClock.pause();
+            else deps.chart.replay.pause();
             const steps = Math.max(1, Math.min(Number(args.step_count || 1), 50));
             for (let i = 0; i < steps; i += 1) {
               if (!deps.chart.replay.step()) break;
             }
             deps.syncReplayUI();
-            return wrapOk({ state: deps.chart.replay.state });
+            return wrapOk({ state: replayState() });
           }
           if (action === 'stop') {
             deps.setReplayArmed(false);
             deps.chart.replay.stop();
             deps.syncReplayUI();
-            return wrapOk({ state: deps.chart.replay.state });
+            return wrapOk({ state: replayState() });
           }
           return wrapErr(`Unsupported replay action "${action}".`);
         }

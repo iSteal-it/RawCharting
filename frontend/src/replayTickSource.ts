@@ -1,66 +1,6 @@
-import { timeframeToMs, type OHLCV, type ReplayTick, type ReplayTickSource } from '@luxalgo/vela';
-import { api } from './api';
-import { stripProviderPrefix } from './rawChartingProvider';
-
-interface SubTimeframePlan {
-  subTf: string;
-  subStepsPerBar: number;
-  subBarsPerParent: number;
-}
-
-const REPLAY_SUB_TIMEFRAME: Record<string, SubTimeframePlan | undefined> = {
-  '5m': { subTf: '1m', subStepsPerBar: 6, subBarsPerParent: 5 },
-  '15m': { subTf: '1m', subStepsPerBar: 3, subBarsPerParent: 15 },
-  '30m': { subTf: '1m', subStepsPerBar: 1, subBarsPerParent: 30 },
-  '1h': { subTf: '1m', subStepsPerBar: 1, subBarsPerParent: 60 },
-  '4h': { subTf: '5m', subStepsPerBar: 1, subBarsPerParent: 48 },
-  '1D': { subTf: '30m', subStepsPerBar: 1, subBarsPerParent: 48 },
-  '1W': { subTf: '4h', subStepsPerBar: 1, subBarsPerParent: 42 },
-  '1M': { subTf: '1D', subStepsPerBar: 1, subBarsPerParent: 30 },
-};
-
-function resolveSubTimeframePlan(tf: string): SubTimeframePlan | undefined {
-  const exact = REPLAY_SUB_TIMEFRAME[tf];
-  if (exact) return exact;
-  const ms = timeframeToMs(tf);
-  if (!Number.isFinite(ms) || ms <= 60_000) return undefined;
-  const mins = Math.round(ms / 60_000);
-  if (mins <= 20) {
-    return {
-      subTf: '1m',
-      subStepsPerBar: Math.max(1, Math.min(12, Math.round(24 / mins))),
-      subBarsPerParent: Math.max(2, mins),
-    };
-  }
-  if (mins <= 90) {
-    return { subTf: '1m', subStepsPerBar: 1, subBarsPerParent: mins };
-  }
-  if (mins <= 180) {
-    return { subTf: '5m', subStepsPerBar: 1, subBarsPerParent: Math.max(12, Math.ceil(mins / 5)) };
-  }
-  if (mins < 1440) {
-    return { subTf: '15m', subStepsPerBar: 1, subBarsPerParent: Math.max(12, Math.ceil(mins / 15)) };
-  }
-  if (mins < 7 * 1440) {
-    return { subTf: '1h', subStepsPerBar: 1, subBarsPerParent: Math.max(24, Math.ceil(mins / 60)) };
-  }
-  if (mins < 28 * 1440) {
-    return { subTf: '4h', subStepsPerBar: 1, subBarsPerParent: Math.max(24, Math.ceil(mins / 240)) };
-  }
-  return { subTf: '1D', subStepsPerBar: 1, subBarsPerParent: Math.max(30, Math.ceil(mins / 1440)) };
-}
-
-const SYNTHETIC_BAR_STEPS = 24;
-const BATCH_PARENT_BARS = 30;
-const MAX_BATCH_BARS = 1800;
-const MAX_CACHED_SERIES = 8;
-
-interface CachedSubSeries {
-  byTime: Map<number, OHLCV>;
-  sorted: OHLCV[];
-  ranges: Array<{ from: number; to: number }>;
-}
-
+import { timeframeToMs, type OHLCV, type ReplayTick } from '@luxalgo/vela';
+import { api, jsonFetch } from './api';
+import { brokerOffsetAt } from './replayBrokerSpecs';
 function createSeededRandom(seed: number): () => number {
   let state = (Math.floor(seed) ^ 0x9e3779b9) >>> 0;
   if (state === 0) state = 0x6d2b79f5;
@@ -149,141 +89,221 @@ export function synthesizeBarTicks(
   }));
 }
 
-function subBarsToReplayTicks(
-  parentBar: OHLCV,
-  subBars: OHLCV[],
-  subStepsPerBar: number,
-): ReplayTick[] {
-  if (subBars.length === 0) {
-    return synthesizeBarTicks(parentBar, SYNTHETIC_BAR_STEPS, true);
-  }
-  if (subStepsPerBar <= 1) {
-    return subBars.map((sub, idx) => ({
-      open: idx === 0 ? parentBar.open : sub.open,
-      high: sub.high,
-      low: sub.low,
-      price: sub.close,
-      ...(sub.volume !== undefined ? { volume: sub.volume } : {}),
-    }));
-  }
-  const ticks: ReplayTick[] = [];
-  for (let i = 0; i < subBars.length; i += 1) {
-    const sub = subBars[i];
-    const expanded = synthesizeBarTicks(sub, subStepsPerBar, i === 0);
-    if (i === 0 && expanded.length > 0) {
-      expanded[0].open = parentBar.open;
-    }
-    ticks.push(...expanded);
-  }
-  return ticks;
+
+const MINUTE = 60_000;
+export interface ReplayPoint {
+  time: number;
+  price: number;
+  // MT5 can record several quotes with the same timestamp.
+  ordinal: number;
+}
+export type TimedTick = ReplayPoint & ReplayTick & { estimated?: boolean };
+
+export interface ReplayPageOptions {
+  fast?: boolean;
 }
 
-export function createRawChartingReplayTicks(chart: {
-  readonly market: { readonly symbol?: string; readonly timeframe?: string };
-}): ReplayTickSource {
-  const cache = new Map<string, CachedSubSeries>();
+export function candleWindow(time: number, tf: string) {
+  const duration = timeframeToMs(tf);
+  const date = new Date(time);
+  const monthMatch = /^(\d*)M$/.exec(tf);
+  const next = monthMatch
+    ? Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + Number(monthMatch[1] || 1), 1)
+    : time + duration;
+  // MT5 intraday bars are UTC instants. Daily and larger bars carry server date labels.
+  const utc = (t: number) => duration >= 86400000 ? t - brokerOffsetAt(t) : t;
+  return { start: utc(time), end: utc(next) };
+}
 
-  function getOrCreateCache(key: string): CachedSubSeries {
-    let entry = cache.get(key);
-    if (entry) {
-      cache.delete(key);
-      cache.set(key, entry);
-      return entry;
-    }
-    entry = { byTime: new Map(), sorted: [], ranges: [] };
-    cache.set(key, entry);
-    while (cache.size > MAX_CACHED_SERIES) {
-      const oldest = cache.keys().next().value;
-      if (oldest !== undefined) cache.delete(oldest);
-      else break;
-    }
-    return entry;
+export function findReplayBar(bars: OHLCV[], tf: string, time: number) {
+  let lo = 0, hi = bars.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (candleWindow(bars[mid].time, tf).start <= time) lo = mid + 1;
+    else hi = mid;
   }
+  return bars[lo - 1];
+}
 
-  function mergeRange(entry: CachedSubSeries, bars: OHLCV[], from: number, to: number): void {
-    if (bars.length > 0) {
-      for (const b of bars) {
-        entry.byTime.set(b.time, b);
+function lowerBound(bars: OHLCV[], time: number) {
+  let lo = 0, hi = bars.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (bars[mid].time < time) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+// Build the first visible tick from completed minutes and ONLY the observed
+// part of the current minute. Never use a parent candle's final high or low.
+export function foldReplayPrefix(open: number, minutes: OHLCV[], ticks: TimedTick[], point: ReplayPoint): TimedTick {
+  let high = Math.max(open, point.price), low = Math.min(open, point.price), volume = 0;
+  for (const bar of minutes) {
+    if (bar.time + MINUTE > point.time) break;
+    high = Math.max(high, bar.high);
+    low = Math.min(low, bar.low);
+    volume += bar.volume ?? 0;
+  }
+  for (const tick of ticks) {
+    if (tick.time > point.time || (tick.time === point.time && tick.ordinal > point.ordinal)) break;
+    high = Math.max(high, tick.price);
+    low = Math.min(low, tick.price);
+    volume += tick.volume ?? 1;
+  }
+  return { ...point, open, high, low, volume };
+}
+
+export function createReplayFeed(getSeries: (symbol: string, tf: string) => OHLCV[] | undefined) {
+  let cached: { symbol: string; start: number; end: number; ticks: TimedTick[] } | undefined;
+  let minCached: { symbol: string; start: number; end: number; bars: OHLCV[] } | undefined;
+
+  async function loadRangeBars(symbol: string, tf: string, stepMs: number, start: number, end: number, signal: AbortSignal) {
+    if (end <= start) return [];
+    const known = getSeries(symbol, tf);
+    if (known?.length && known[0].time <= start && known[known.length - 1].time >= end - stepMs) {
+      return known.slice(lowerBound(known, start), lowerBound(known, end));
+    }
+    if (tf === '1m' && minCached?.symbol === symbol && minCached.start <= start && minCached.end >= end) {
+      return minCached.bars.slice(lowerBound(minCached.bars, start), lowerBound(minCached.bars, end));
+    }
+    const prefetchEnd = tf === '1m' && end - start <= 3_600_000
+      ? Math.max(end, Math.min(Date.now() + MINUTE, start + 3_600_000))
+      : end;
+    const collected: OHLCV[] = [];
+    let to = prefetchEnd - 1;
+    let reachedGenesis = false;
+    while (to >= start) {
+      signal.throwIfAborted();
+      const count = Math.min(50000, Math.ceil((to + 1 - start) / stepMs) + 4);
+      const response = await api.getBars(symbol, tf, count, to, signal);
+      signal.throwIfAborted();
+      const pageBars = response.bars.filter(b => b.time >= start && b.time <= to);
+      if (!pageBars.length) {
+        reachedGenesis = true;
+        break;
       }
-      entry.sorted = Array.from(entry.byTime.values()).sort((a, b) => a.time - b.time);
-    }
-    entry.ranges.push({ from, to });
-    entry.ranges.sort((a, b) => a.from - b.from);
-    const merged: Array<{ from: number; to: number }> = [];
-    for (const r of entry.ranges) {
-      const last = merged[merged.length - 1];
-      if (last && r.from <= last.to + 1) {
-        last.to = Math.max(last.to, r.to);
-      } else {
-        merged.push({ ...r });
+      collected.unshift(...pageBars);
+      if (pageBars[0].time <= start || response.bars.length < count) {
+        if (response.bars.length < count) reachedGenesis = true;
+        break;
       }
+      to = pageBars[0].time - 1;
     }
-    entry.ranges = merged;
+    if (tf === '1m' && collected.length > 0) {
+      minCached = {
+        symbol,
+        start: reachedGenesis ? Math.min(start, collected[0].time) : collected[0].time,
+        end: prefetchEnd,
+        bars: collected,
+      };
+    }
+    return collected.filter(b => b.time >= start && b.time < end);
   }
 
-  function isCovered(entry: CachedSubSeries, from: number, to: number): boolean {
-    return entry.ranges.some((r) => r.from <= from && r.to >= to);
+  async function minutes(symbol: string, start: number, end: number, signal: AbortSignal) {
+    return loadRangeBars(symbol, '1m', MINUTE, start, end, signal);
   }
 
-  function sliceCached(entry: CachedSubSeries, from: number, end: number): OHLCV[] {
-    return entry.sorted.filter((b) => b.time >= from && b.time < end);
+  async function quotes(symbol: string, start: number, end: number, signal: AbortSignal) {
+    let rawTicks: TimedTick[];
+    if (cached?.symbol === symbol && cached.start <= start && cached.end >= end) {
+      rawTicks = cached.ticks.filter(t => t.time >= start && t.time < end);
+    } else {
+      const fetchEnd = Math.max(end, start + 3_600_000);
+      const params = new URLSearchParams({ symbol, from_ms: String(start), to_ms: String(fetchEnd) });
+      const rows = await jsonFetch<[number,number][]>('/api/replay/ticks?' + params, { signal })
+        .catch(() => []);
+      signal.throwIfAborted();
+      const all: TimedTick[] = [];
+      for (const [time, price] of Array.isArray(rows) ? rows : []) {
+        const last = all[all.length - 1];
+        all.push({ time, price, volume: 1, ordinal: last?.time === time ? last.ordinal + 1 : 0 });
+      }
+      cached = { symbol, start, end: fetchEnd, ticks: all };
+      rawTicks = all.filter(t => t.time >= start && t.time < end);
+    }
+    // Older terminals may only have historical minute bars. Use the same
+    // deterministic minute path on every timeframe in that case.
+    if (!rawTicks.length) {
+      const ticks: TimedTick[] = [];
+      const minStart = Math.floor(start / MINUTE) * MINUTE;
+      for (const bar of await minutes(symbol, minStart, end, signal)) {
+        const path = [{price: bar.open, volume: 0}, ...synthesizeBarTicks(bar, 6)];
+        path.forEach((tick, index) => {
+          const time = bar.time + Math.floor(index * MINUTE / path.length);
+          if (time >= start && time < end) {
+            ticks.push({ ...tick, estimated: true, ordinal: 0, time });
+          }
+        });
+      }
+      return ticks;
+    }
+    return rawTicks;
   }
 
-  return async (bar: OHLCV, { end, signal }): Promise<ReplayTick[]> => {
-    if (signal.aborted) return [];
+  async function fastSpanTicks(symbol: string, start: number, end: number, signal: AbortSignal): Promise<TimedTick[]> {
+    const span = end - start;
+    const subTf = span <= 86_400_000 ? '15m' : span <= 7 * 86_400_000 ? '1h' : '4h';
+    const subMs = timeframeToMs(subTf);
+    const bars = await loadRangeBars(symbol, subTf, subMs, start, end, signal);
+    return bars.map(b => {
+      const w = candleWindow(b.time, subTf);
+      const time = Math.min(end - 1, Math.max(start, w.end - 1));
+      return {
+        time,
+        price: b.close,
+        high: b.high,
+        low: b.low,
+        volume: b.volume ?? 1,
+        ordinal: Infinity,
+      };
+    });
+  }
 
-    const rawSym = chart.market.symbol;
-    const tf = chart.market.timeframe;
-    if (!rawSym || !tf) {
-      return synthesizeBarTicks(bar, SYNTHETIC_BAR_STEPS, true);
-    }
-
-    const plan = resolveSubTimeframePlan(tf);
-    if (!plan) {
-      return synthesizeBarTicks(bar, SYNTHETIC_BAR_STEPS, true);
-    }
-
-    const cleanSym = stripProviderPrefix(rawSym);
-    const cacheKey = `${cleanSym}\0${plan.subTf}`;
-    const entry = getOrCreateCache(cacheKey);
-    const targetTo = Math.max(bar.time, end - 1);
-
-    if (!isCovered(entry, bar.time, targetTo)) {
-      const subTfMs = timeframeToMs(plan.subTf);
-      const windowBars = Math.min(MAX_BATCH_BARS, BATCH_PARENT_BARS * plan.subBarsPerParent);
-      const lookaheadMs = Math.max(0, windowBars - plan.subBarsPerParent) * subTfMs;
-      const maxToMs = Math.max(end, Date.now() + subTfMs);
-      const batchToMs = Math.min(maxToMs, end + lookaheadMs);
-      const batchCount = windowBars + 100;
-
-      try {
-        const res = await api.getBars(cleanSym, plan.subTf, batchCount, batchToMs, signal);
-        if (signal.aborted) return [];
-
-        const fetched = res.bars;
-        const coveredFrom =
-          fetched.length === 0 || fetched.length < batchCount ? 0 : fetched[0].time;
-        mergeRange(entry, fetched, coveredFrom, batchToMs);
-
-        if (!isCovered(entry, bar.time, targetTo)) {
-          const needed = Math.min(
-            5000,
-            Math.max(100, Math.ceil((targetTo - bar.time) / subTfMs) + 20),
-          );
-          const exactRes = await api.getBars(cleanSym, plan.subTf, needed, targetTo, signal);
-          if (signal.aborted) return [];
-          const exactBars = exactRes.bars;
-          const exactFrom =
-            exactBars.length === 0 || exactBars.length < needed ? 0 : exactBars[0].time;
-          mergeRange(entry, exactBars, exactFrom, targetTo);
+  return {
+    clear() { cached = undefined; minCached = undefined; },
+    async page(symbol: string, tf: string, bar: OHLCV, point: ReplayPoint | null, signal: AbortSignal, opts?: ReplayPageOptions) {
+      const { start, end } = candleWindow(bar.time, tf);
+      let from = Math.max(start, Math.floor((point?.time ?? start) / MINUTE) * MINUTE);
+      if (opts?.fast && !point && end - from > 3_600_000) {
+        const fastTicks = await fastSpanTicks(symbol, from, end, signal);
+        if (fastTicks.length > 0) {
+          return { prefix: null, future: fastTicks, until: end, end, estimated: false };
         }
-      } catch {
-        if (signal.aborted) return [];
-        return synthesizeBarTicks(bar, SYNTHETIC_BAR_STEPS, true);
       }
-    }
-
-    const subBars = sliceCached(entry, bar.time, end);
-    return subBarsToReplayTicks(bar, subBars, plan.subStepsPerBar);
+      let until = Math.min(end, from + 3600000);
+      let ticks = await quotes(symbol, from, until, signal);
+      let future = point ? ticks.filter(t => t.time > point.time ||
+        (t.time === point.time && t.ordinal > point.ordinal)) : ticks;
+      if (opts?.fast && point && end - until > 3_600_000 && !future.length) {
+        const fastTicks = await fastSpanTicks(symbol, until, end, signal);
+        if (fastTicks.length > 0) {
+          const earlier = await minutes(symbol, start, until, signal);
+          const observed = !Number.isFinite(point.price)
+            ? { ...point, price: ticks.filter(t => t.time <= point.time).pop()?.price ??
+                earlier[earlier.length - 1]?.close ?? bar.open }
+            : point;
+          const prefix = foldReplayPrefix(bar.open, earlier, ticks, observed);
+          signal.throwIfAborted();
+          return { prefix, future: fastTicks, until: end, end, estimated: false };
+        }
+      }
+      while (!future.length && until < end) {
+        from = until;
+        until = Math.min(end, from + 3600000);
+        ticks = await quotes(symbol, from, until, signal);
+        future = point ? ticks.filter(t => t.time > point.time ||
+          (t.time === point.time && t.ordinal > point.ordinal)) : ticks;
+      }
+      const earlier = point ? await minutes(symbol, start, from, signal) : [];
+      const observed = point && !Number.isFinite(point.price)
+        ? { ...point, price: ticks.filter(t => t.time <= point.time).pop()?.price ??
+            earlier[earlier.length - 1]?.close ?? bar.open }
+        : point;
+      const prefix = observed ? foldReplayPrefix(bar.open, earlier, ticks, observed) : null;
+      signal.throwIfAborted();
+      return { prefix, future, until, end, estimated: ticks.some(t => t.estimated) };
+    },
   };
 }

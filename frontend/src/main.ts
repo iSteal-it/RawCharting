@@ -20,6 +20,7 @@ import {
   registerWidgetAction,
   timeframeToMs,
   type IndicatorHandle,
+  type OHLCV,
   type VelaTheme,
 } from '@luxalgo/vela';
 import { ChartContextMenu, normalizeTimezone } from '@luxalgo/vela/widget';
@@ -39,7 +40,9 @@ import {
 } from './chartNoteOverlay';
 import { createOhlcStatusline, type OhlcStatuslineHandle } from './ohlcStatusline';
 import { ParallelPineEngine } from './parallelPineEngine';
-import { createRawChartingReplayTicks } from './replayTickSource';
+import { createReplayClock } from './replayClock';
+import { candleWindow, findReplayBar } from './replayTickSource';
+import { loadReplaySeries, replayTimestamp } from './replayDate';
 import { normalizeBrokerSymbol } from './replayBrokerSpecs';
 import { LIVE_DEMO_SIM_STORAGE_KEY, REPLAY_SIM_STORAGE_KEY } from './replaySimulator';
 import {
@@ -198,6 +201,12 @@ const el = {
 
   // Replay & Live Demo bars
   replayBar: byId<HTMLDivElement>('replay-bar'),
+  replayForm: byId<HTMLFormElement>('replay-date-form'),
+  replayDate: byId<HTMLInputElement>('replay-date'),
+  replayTime: byId<HTMLInputElement>('replay-time'),
+  replayZone: byId<HTMLSpanElement>('replay-zone'),
+  replayGo: byId<HTMLButtonElement>('replay-go'),
+  replayProgress: byId<HTMLSpanElement>('replay-progress'),
   liveQuickTrade: byId<HTMLDivElement>('live-quick-trade'),
   liveDemoBar: byId<HTMLDivElement>('live-demo-bar'),
   liveDemoToggleBtn: byId<HTMLButtonElement>('live-demo-toggle-btn'),
@@ -469,7 +478,20 @@ async function bootstrap() {
   }
 
   const liveBridge = new RawChartingLiveBridge(activeSymbol, activeTf);
+  let replayDownload: AbortController | null = null;
+  let replaySwitch: AbortController | null = null;
+  let replayResumeOnSwitch = false;
+  let replaySeries = new Map<string, OHLCV[]>();
+  const getReplaySeries = (symbol: string, tf: string) => replaySeries.get(symbol + '\0' + tf);
+  liveBridge.onCacheClear(() => {
+    replaySwitch?.abort();
+    replaySwitch = null;
+    replayClock.reset();
+    cancelReplayDownload();
+    replaySeries.clear();
+  });
   const provider = createRawChartingDataProvider(liveBridge, {
+    replaySeries: getReplaySeries,
     onRangeError: () => {
       pendingRangeError = true;
     },
@@ -999,7 +1021,7 @@ async function bootstrap() {
 
   // ---------------- Deep History (Auto-Extend on Scroll Left) ----------------
   function maybeLoadOlderHistory(vp: { from: number; to: number } | null) {
-    if (!vp || extendingHistory || switchingMarket) return;
+    if (!vp || extendingHistory || switchingMarket || replayDownload) return;
     if (Date.now() < historyGenesisCooldownUntil) return;
     if (chart.replay.state.active) return;
     if (latestMt5Status && !latestMt5Status.connected) return;
@@ -1426,8 +1448,54 @@ async function bootstrap() {
     const symbolChanged = cleanSym !== activeSymbol;
     const tfChanged = cleanTf !== activeTf;
     if (!symbolChanged && !tfChanged) return;
+    cancelReplayDownload();
+    if (symbolChanged) replaySeries.clear();
 
     const mySeq = ++switchSeq;
+
+    const cursor = chart.replay.state.cursorTime;
+    let carry = !symbolChanged && (chart.replay.state.active || replaySwitch) ? replayClock.point : null;
+    const resume = replayResumeOnSwitch || replayClock.playing || chart.replay.state.playing;
+    replaySwitch?.abort();
+    replaySwitch = null;
+    replayClock.pause();
+    if (carry || (!symbolChanged && cursor !== null)) {
+      replayResumeOnSwitch = resume;
+      const controller = new AbortController();
+      replaySwitch = controller;
+      try {
+        // The chart can be scrolled further back than the live bridge's cache.
+        if (!carry && cursor !== null) {
+          const response = await api.getBars(activeSymbol, activeTf, 2, cursor, controller.signal);
+          controller.signal.throwIfAborted();
+          const bar = response.bars.find(b => b.time === cursor);
+          if (bar) carry = { time: candleWindow(cursor, activeTf).end - 1, price: bar.close, ordinal: Infinity };
+        }
+        if (!carry) throw Error('Could not locate the replay candle.');
+        if (!getReplaySeries(cleanSym, cleanTf)) {
+          const result = await loadReplaySeries(carry.time, timeframeToMs(cleanTf), controller.signal,
+            (count, to) => api.getBars(cleanSym, cleanTf, count, to, controller.signal),
+            t => candleWindow(t, cleanTf).start);
+          controller.signal.throwIfAborted();
+          replaySeries.set(cleanSym + '\0' + cleanTf, result.series);
+        }
+        const rows = getReplaySeries(cleanSym, cleanTf)!;
+        const bar = findReplayBar(rows, cleanTf, carry.time);
+        const atWindowEnd = bar ? carry.time >= candleWindow(bar.time, cleanTf).end - 1 : false;
+        if (!bar || (!atWindowEnd && bar === rows[0]) || (atWindowEnd && bar === rows[rows.length - 1])) {
+          throw Error('Not enough history for this timeframe.');
+        }
+      } catch (error) {
+        if (mySeq !== switchSeq || controller.signal.aborted) return;
+        replaySwitch = null;
+        replayResumeOnSwitch = false;
+        showAppToast(error instanceof Error ? error.message : 'Could not load replay candles.', 'warn');
+        syncReplayUI();
+        return;
+      }
+    } else {
+      replayResumeOnSwitch = false;
+    }
 
     if (symbolChanged) {
       flushDrawingsSave(activeSymbol, false);
@@ -1437,7 +1505,7 @@ async function bootstrap() {
     desk?.sync();
     alerts.markers.refresh();
     activeTf = cleanTf;
-    const nextBars = initialBarsForTimeframe(activeTf);
+    const nextBars = getReplaySeries(activeSymbol, activeTf)?.length ?? initialBarsForTimeframe(activeTf);
     resetHistoryPaginationState(nextBars);
     switchingMarket = true;
     scheduleChartSyncStatus(activeSymbol);
@@ -1447,17 +1515,38 @@ async function bootstrap() {
     scheduleConfigPersist();
 
     try {
+      if (carry) {
+        suspendReplayEnd = true;
+        chart.replay.stop();
+        suspendReplayEnd = false;
+        el.chartContainer.classList.add('restoring-replay');
+      }
       await chart.setMarket({
         symbol: resolveChartSymbol(activeSymbol),
         timeframe: activeTf,
         bars: nextBars,
       });
+      if (carry && mySeq === switchSeq && replaySwitch) {
+        replayResumeOnSwitch = false;
+        await replayClock.seek(carry, getReplaySeries(activeSymbol, activeTf)!);
+        mt5TradeHistory?.onReplayChanged();
+        if (mySeq === switchSeq && resume) replayClock.play();
+      }
     } catch (err: any) {
       if (mySeq === switchSeq) {
+        if (carry && !chart.replay.state.active && replaySwitch) {
+          replayClock.reset();
+          replaySeries.clear();
+          replayArmMode = 'rewind';
+          syncReplayUI();
+        }
+        replayResumeOnSwitch = false;
         showAppToast(err?.message || `Failed to load ${activeSymbol} (${activeTf})`, 'warn');
       }
     } finally {
       if (mySeq === switchSeq) {
+        replaySwitch = null;
+        el.chartContainer.classList.remove('restoring-replay');
         switchingMarket = false;
         hideChartSyncStatus();
         mt5TradeHistory?.onBarsUpdated();
@@ -2736,8 +2825,17 @@ async function bootstrap() {
   let suspendReplayEnd = false;
   let lastReplayStartSeq = 0;
   let replayTickProgress: { cursorTime: number; index: number; count: number } | null = null;
-  const replayTickSource = createRawChartingReplayTicks(chart);
-  chart.replay.setTicks(replayTickSource);
+  const replayClock = createReplayClock({
+    chart, market: () => ({ symbol: activeSymbol, tf: activeTf }),
+    series: getReplaySeries,
+    lookup: (symbol, tf, time) => {
+      const bars = getReplaySeries(symbol, tf);
+      return bars ? findReplayBar(bars, tf, time) ?? null : liveBridge.getBarAtOrBefore(symbol, tf, time);
+    },
+    interval: () => getReplaySpeed().intervalMs,
+    changed: syncReplayUI,
+    warn: msg => showAppToast(msg, 'warn'),
+  });
 
   function getReplaySpeed() {
     const rawIdx = Number(el.replaySpeedSlider.value);
@@ -2785,6 +2883,8 @@ async function bootstrap() {
     const isForwardOpen = replaySuspendedCursorTime !== null;
     const visible = isPicking || isForwardOpen || state.active;
     el.replayBar.classList.toggle('hidden', !visible);
+    el.replayForm.classList.toggle('hidden', !isPicking || state.active || isForwardOpen);
+    el.replayZone.textContent = resolveDisplayTimezone(activeTimezoneChoice);
     desk?.sync();
     el.replayToggleBtn.classList.toggle('active', visible);
     el.replayBar.classList.toggle('is-forward', replayArmMode === 'forward');
@@ -2827,16 +2927,17 @@ async function bootstrap() {
       el.replayHint.classList.add('hidden');
       el.replayCursorInfo.classList.remove('hidden');
       el.replayPlayBtn.disabled = !hasMore;
-      el.replayPlayBtn.classList.toggle('playing', state.playing);
-      el.replayIconPlay.classList.toggle('hidden', state.playing);
-      el.replayIconPause.classList.toggle('hidden', !state.playing);
-      el.replayPlayLabel.textContent = state.playing ? 'Pause' : 'Play';
-      const dt = state.cursorTime
-        ? formatTimestampInZone(state.cursorTime, resolveDisplayTimezone(activeTimezoneChoice))
+      const playing = replayClock.playing || state.playing;
+      el.replayPlayBtn.classList.toggle('playing', playing);
+      el.replayIconPlay.classList.toggle('hidden', playing);
+      el.replayIconPause.classList.toggle('hidden', !playing);
+      el.replayPlayLabel.textContent = playing ? 'Pause' : 'Play';
+      const instant = replayClock.point?.time ?? state.cursorTime;
+      const dt = instant
+        ? formatTimestampInZone(instant, resolveDisplayTimezone(activeTimezoneChoice)) +
+          ':' + String(new Date(instant).getUTCSeconds()).padStart(2, '0')
         : '--';
-      const detail = replayTickProgress
-        ? `${replayTickProgress.index + 1}/${replayTickProgress.count} · ${state.remaining} left`
-        : `${state.remaining} left`;
+      const detail = (replayClock.estimated ? 'Estimated ticks · ' : '') + `${state.remaining} left`;
       el.replayCursorInfo.textContent = `${dt} · ${detail}`;
     }
     replayTrading?.syncUI();
@@ -2863,6 +2964,7 @@ async function bootstrap() {
 
   replayTrading = createReplayTradingController({
     mode: 'replay',
+    replayPoint: () => replayClock.point,
     idPrefix: 'rp',
     barId: 'replay-bar',
     storageKey: REPLAY_SIM_STORAGE_KEY,
@@ -2931,6 +3033,7 @@ async function bootstrap() {
     getMarket: () => ({ symbol: activeSymbol, timeframe: activeTf }),
     getStatus: () => latestMt5Status,
     getLatestBarTime: (symbol, tf) => liveBridge.getLatestBar(symbol, tf)?.time ?? null,
+    replayTime: () => replayClock.point?.time,
     isSwitchingMarket: () => switchingMarket,
     formatTime: (ms: number) =>
       formatTimestampInZone(ms, resolveDisplayTimezone(activeTimezoneChoice)),
@@ -3047,19 +3150,130 @@ async function bootstrap() {
     }
     preservingArmOnCut = true;
     try {
-      await chart.replay.start({ from: restoreTime });
+      const point = replayClock.point;
+      let series = getReplaySeries(activeSymbol, activeTf);
+      if (point && !series) {
+        const controller = new AbortController();
+        replaySwitch?.abort();
+        replaySwitch = controller;
+        try {
+          const result = await loadReplaySeries(point.time, timeframeToMs(activeTf), controller.signal,
+            (count, to) => api.getBars(activeSymbol, activeTf, count, to, controller.signal),
+            t => candleWindow(t, activeTf).start);
+          controller.signal.throwIfAborted();
+          replaySeries.set(activeSymbol + '\0' + activeTf, result.series);
+          series = result.series;
+        } finally {
+          if (replaySwitch === controller) replaySwitch = null;
+        }
+      }
+      if (series && point) await replayClock.seek(point, series);
+      else await chart.replay.start({ from: restoreTime });
+      mt5TradeHistory?.onReplayChanged();
+    } catch (err) {
+      if (!chart.replay.state.active) {
+        replaySuspendedCursorTime = restoreTime;
+        showAppToast(err instanceof Error ? err.message : 'Could not restore replay position.', 'warn');
+      }
     } finally {
       preservingArmOnCut = false;
     }
     replayArmMode = chart.replay.state.active ? nextArmMode : 'rewind';
     if (autoPlay && chart.replay.state.active && !replayArmMode) {
-      chart.replay.play(getReplaySpeed().intervalMs);
+      replayClock.play();
     }
     syncReplayUI();
   }
 
+  function cancelReplayDownload() {
+    replayDownload?.abort();
+    replayDownload = null;
+    el.replayDate.disabled = el.replayTime.disabled = el.replayGo.disabled = false;
+    el.replayProgress.textContent = '';
+  }
+
+  el.replayForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (replayDownload || switchingMarket || chart.replay.state.active) return;
+    const controller = new AbortController();
+    replayDownload = controller;
+    const { signal } = controller;
+    const symbol = activeSymbol;
+    const frames = [...new Set([activeTf, ...toolbarTimeframes])];
+    const loaded = new Map<string, OHLCV[]>();
+    const partial: string[] = [];
+    const missing: string[] = [];
+    try {
+      const target = replayTimestamp(el.replayDate.value, el.replayTime.value, resolveDisplayTimezone(activeTimezoneChoice));
+      el.replayDate.disabled = el.replayTime.disabled = el.replayGo.disabled = true;
+      for (const [index, tf] of frames.entries()) {
+        el.replayProgress.textContent = `Loading ${tf} · ${index + 1}/${frames.length}`;
+        const tfMs = timeframeToMs(tf);
+        if (tf !== activeTf && tfMs < 60_000 && Date.now() - target > 30 * 86_400_000) {
+          missing.push(tf);
+          continue;
+        }
+        try {
+          const result = await loadReplaySeries(target, tfMs, signal,
+            (count, to) => api.getBars(symbol, tf, count, to, signal),
+            t => candleWindow(t, tf).start);
+          loaded.set(symbol + '\0' + tf, result.series);
+          if (tf === activeTf) {
+            const lastBar = result.series[result.series.length - 1];
+            if (candleWindow(lastBar.time, activeTf).end - 1 <= target) {
+              throw Error('Select a time before the latest candle.');
+            }
+          }
+          if (result.partial) partial.push(tf);
+        } catch (error) {
+          if (signal.aborted || tf === activeTf) throw error;
+          missing.push(tf);
+        }
+      }
+      signal.throwIfAborted();
+      replaySeries = loaded;
+      const bars = getReplaySeries(symbol, activeTf)!.length;
+      resetHistoryPaginationState(bars);
+      await chart.setMarket({ force: true, bars });
+      signal.throwIfAborted();
+      const rows = getReplaySeries(symbol, activeTf)!;
+      const selected = findReplayBar(rows, activeTf, target);
+      if (selected && selected !== rows[0] && target < candleWindow(selected.time, activeTf).end - 1) {
+        await replayClock.seek({ time: target, price: NaN, ordinal: Infinity }, rows);
+      } else {
+        await chart.replay.start({ from: target });
+      }
+      signal.throwIfAborted();
+      if (!chart.replay.state.active) throw Error('Unable to start replay at this time.');
+      replayTrading?.onReplayStart(chart.replay.state.cursorTime ?? null);
+      mt5TradeHistory?.onReplayChanged();
+      const warnings = [];
+      if (partial.length) warnings.push('Fewer than 3,000 prior candles on ' + partial.join(', '));
+      if (missing.length) warnings.push('Could not preload ' + missing.join(', '));
+      if (warnings.length) showAppToast(warnings.join(' · '), 'warn', 6000);
+    } catch (error) {
+      if (!signal.aborted) {
+        replaySeries.clear();
+        showAppToast(error instanceof Error ? error.message : 'Could not load replay history.', 'warn', 4500);
+      }
+    } finally {
+      if (replayDownload === controller) cancelReplayDownload();
+    }
+  });
+
+  function resetReplaySession() {
+    replaySwitch?.abort();
+    replaySwitch = null;
+    replayResumeOnSwitch = false;
+    replayClock.reset();
+    cancelReplayDownload();
+    replaySeries.clear();
+  }
+
   el.replayToggleBtn.addEventListener('click', () => {
-    if (chart.replay.state.active || replayArmMode !== null || replaySuspendedCursorTime !== null) {
+    const closing = isReplayModeVisible();
+    resetReplaySession();
+    if (closing) {
       replayArmMode = null;
       replaySuspendedCursorTime = null;
       replayTickProgress = null;
@@ -3086,9 +3300,7 @@ async function bootstrap() {
     }
 
     if (state.active) {
-      if (state.playing) {
-        chart.replay.pause();
-      }
+      replayClock.pause();
       replayArmMode = replayArmMode === 'rewind' ? null : 'rewind';
       syncReplayUI();
       return;
@@ -3108,6 +3320,7 @@ async function bootstrap() {
     }
 
     if (!state.active || state.remaining <= 0) return;
+    replayClock.pause();
 
     const prevRange = chart.getVisibleRange();
     replaySuspendedCursorTime = state.cursorTime;
@@ -3127,7 +3340,7 @@ async function bootstrap() {
   });
 
   chart.renderer.onClick((click) => {
-    if (!replayArmMode) return;
+    if (!replayArmMode || replayDownload) return;
     if (click.time === null || click.paneKind === 'study') return;
 
     const mode = replayArmMode;
@@ -3150,6 +3363,7 @@ async function bootstrap() {
   });
 
   el.replayPlayBtn.addEventListener('click', () => {
+    if (replaySwitch) return;
     if (replaySuspendedCursorTime !== null) {
       void restoreSuspendedReplayCut(null, true);
       return;
@@ -3157,22 +3371,25 @@ async function bootstrap() {
     const state = chart.replay.state;
     if (!state.active) return;
     replayArmMode = null;
-    if (state.playing) {
-      chart.replay.pause();
+    if (state.playing || replayClock.playing) {
+      replayClock.pause();
     } else {
-      chart.replay.play(getReplaySpeed().intervalMs);
+      replayClock.play();
     }
     syncReplayUI();
   });
 
   el.replaySpeedSlider.addEventListener('input', () => {
     syncSpeedSliderUI();
-    if (chart.replay.state.playing) {
+    if (replayClock.playing) {
+      replayClock.repace();
+    } else if (chart.replay.state.playing) {
       chart.replay.play(getReplaySpeed().intervalMs);
     }
   });
 
   el.replayExitBtn.addEventListener('click', () => {
+    resetReplaySession();
     replayArmMode = null;
     replaySuspendedCursorTime = null;
     replayTickProgress = null;
@@ -3184,7 +3401,16 @@ async function bootstrap() {
   });
 
   chart.on('replay:start', ({ cursorTime }) => {
-    lastReplayStartSeq += 1;
+    const seq = ++lastReplayStartSeq;
+    if (replayClock.restoring) {
+      replayArmMode = null;
+      replayTickProgress = null;
+      liveBridge.setReplayActive(true);
+      return;
+    }
+    replayResumeOnSwitch = false;
+    replayClock.pause();
+    if (cursorTime !== null) replayClock.closed(cursorTime);
     if (!preservingArmOnCut) {
       replayArmMode = null;
     }
@@ -3193,13 +3419,29 @@ async function bootstrap() {
     syncReplayUI();
     replayTrading?.onReplayStart(cursorTime ?? null);
     mt5TradeHistory?.onReplayChanged();
+    if (cursorTime !== null && !replayClock.point) {
+      const sym = activeSymbol;
+      const tf = activeTf;
+      void api.getBars(sym, tf, 2, cursorTime).then((res) => {
+        if (seq !== lastReplayStartSeq || !chart.replay.state.active || replayClock.point) return;
+        if (sym !== activeSymbol || tf !== activeTf || chart.replay.state.cursorTime !== cursorTime) return;
+        const bar = res.bars.find((b) => b.time === cursorTime);
+        if (!bar) return;
+        replayClock.closed(cursorTime, bar);
+        syncReplayUI();
+        replayTrading?.onReplayStart(cursorTime);
+        mt5TradeHistory?.onReplayChanged();
+      }).catch(() => {});
+    }
   });
   chart.on('replay:tick', ({ cursorTime, index, count }) => {
     replayTickProgress = index + 1 < count ? { cursorTime, index, count } : null;
     syncReplayUI();
-    replayTrading?.onReplayTick();
+    if (!replayClock.restoring) replayTrading?.onReplayTick(replayClock.stepQuotes);
+    if (tradeHistoryEnabled) mt5TradeHistory?.onReplayChanged();
   });
-  chart.on('replay:step', () => {
+  chart.on('replay:step', ({ cursorTime }) => {
+    replayClock.closed(cursorTime);
     replayTickProgress = null;
     syncReplayUI();
     replayTrading?.onReplayStep();
@@ -3209,6 +3451,9 @@ async function bootstrap() {
   chart.on('replay:pause', syncReplayUI);
   chart.on('replay:end', () => {
     if (suspendReplayEnd) return;
+    replayResumeOnSwitch = false;
+    replayClock.reset();
+    replaySeries.clear();
     replayArmMode = null;
     replaySuspendedCursorTime = null;
     replayTickProgress = null;
@@ -3614,7 +3859,9 @@ async function bootstrap() {
     },
     flushDrawingsSave: () => flushDrawingsSave(activeSymbol, false),
     syncReplayUI,
+    replayClock,
     setReplayArmed: (armed: boolean) => {
+      cancelReplayDownload();
       replayArmMode = armed ? 'rewind' : null;
       if (!armed) replaySuspendedCursorTime = null;
       liveBridge.setReplayActive(armed || chart.replay.state.active);
@@ -3647,6 +3894,7 @@ async function bootstrap() {
     flushAllSessionState(true);
   });
   window.addEventListener('beforeunload', () => {
+    resetReplaySession();
     flushAllSessionState(true);
     unregisterTimeAxisAction();
     unregisterAlertAction();

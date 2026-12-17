@@ -91,6 +91,24 @@ class NewsServiceQATests(unittest.TestCase):
 
 
 class TradingAndBridgeQATests(unittest.TestCase):
+    def test_replay_ticks_preserve_order_and_exclude_next_interval(self):
+        import mt5_bridge
+        import numpy as np
+
+        bridge = mt5_bridge.RawChartingMT5Bridge()
+        offset = 7200000
+        rows = np.array([(offset+t, bid, 12.0) for t, bid in
+                         [(999, 8), (1000, 10), (1000, 9), (2000, 11)]],
+                        dtype=[("time_msc", "i8"), ("bid", "f8"), ("last", "f8")])
+        info = NS(name="TEST", chart_mode=0)
+        with patch.object(bridge, "_ensure_connected_sync"), \
+             patch.object(bridge, "_ensure_symbol_selected_sync", return_value=info), \
+             patch.object(bridge, "_active_fixed_offset_ms", return_value=offset), \
+             patch.object(mt5_bridge, "mt5", Mock(copy_ticks_range=Mock(return_value=rows))):
+            self.assertEqual(bridge.replay_ticks_sync("TEST", 1000, 2000), [[1000, 10], [1000, 9]])
+            info.chart_mode = 1
+            self.assertEqual(bridge.replay_ticks_sync("TEST", 1000, 2000), [[1000, 12], [1000, 12]])
+
     def setUp(self):
         import trading as t
 

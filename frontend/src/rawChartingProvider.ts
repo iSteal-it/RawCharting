@@ -89,7 +89,7 @@ export async function fetchMt5ServerTime(): Promise<number> {
   try {
     const res = await api.getServerTime(controller.signal);
     if (typeof res.offset_ms === 'number' && Number.isFinite(res.offset_ms)) {
-      latestServerOffsetMs = res.offset_ms;
+      setMt5ServerOffsetMs(res.offset_ms);
     }
     return res.mt5_utc_ms ?? res.utc_time_ms;
   } finally {
@@ -210,7 +210,7 @@ export class RawChartingLiveBridge {
         if (status.connected) {
           setActiveBrokerName(status.broker_name);
           if (typeof status.server_offset_ms === 'number' && Number.isFinite(status.server_offset_ms)) {
-            latestServerOffsetMs = status.server_offset_ms;
+            setMt5ServerOffsetMs(status.server_offset_ms);
           }
           const syncUtcMs = status.mt5_utc_ms ?? status.utc_time_ms;
           if (typeof syncUtcMs === 'number') {
@@ -499,6 +499,7 @@ function abortableDelay(ms: number, signal?: AbortSignal): Promise<boolean> {
 }
 
 export interface RawChartingProviderOptions {
+  replaySeries?: (symbol: string, tf: string) => OHLCV[] | undefined;
   onRangeError?: () => void;
   onColdSyncing?: (symbol: string) => void;
   getSupportedTimeframes?: () => string[];
@@ -630,6 +631,12 @@ export function createRawChartingDataProvider(
 
     async getBars(ticker: string, timeframe: string, range: BarRange): Promise<OHLCV[]> {
       const clean = stripProviderPrefix(ticker);
+      const replay = opts?.replaySeries?.(clean, timeframe);
+      if (replay?.length && (range.from === undefined || range.from >= replay[0].time) &&
+          (range.to === undefined || range.to >= replay[0].time)) {
+        const bars = replay.filter(b => b.time >= (range.from ?? 0) && b.time <= (range.to ?? Infinity));
+        return bars.slice(-(range.limit ?? bars.length));
+      }
       const toMs = typeof range.to === 'number' && Number.isFinite(range.to) ? range.to : undefined;
       const minLimit = toMs === undefined && range.from === undefined ? 100 : 1;
       let count = 5000;
@@ -709,6 +716,11 @@ export function createRawChartingDataProvider(
       progOpts?: { signal?: AbortSignal },
     ): Promise<OHLCV[]> {
       const clean = stripProviderPrefix(ticker);
+      const replay = opts?.replaySeries?.(clean, timeframe);
+      if (replay) {
+        liveBridge.setSeriesBars(clean, timeframe, replay);
+        return replay.slice();
+      }
       const count = range.limit ? Math.min(Math.max(range.limit, 100), 50000) : 2000;
       const cacheKey = `${clean}\0${timeframe}`;
       const cached = seriesCache.get(cacheKey);

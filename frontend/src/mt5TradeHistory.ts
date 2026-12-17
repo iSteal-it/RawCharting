@@ -767,6 +767,7 @@ export interface Mt5TradeHistoryDeps {
   getMarket: () => { symbol: string; timeframe: string };
   getStatus: () => Mt5Status | null;
   getLatestBarTime: (symbol: string, tf: string) => number | null;
+  replayTime?: () => number | undefined;
   isSwitchingMarket?: () => boolean;
   formatTime: (ms: number) => string;
   onToggleChange?: (enabled: boolean) => void;
@@ -857,7 +858,7 @@ export function createMt5TradeHistoryController(
         closedTrades: [],
         openPositions: [],
         replayActive: replayState.active,
-        replayCursorTime: replayState.cursorTime ?? null,
+        replayCursorTime: deps.replayTime?.() ?? replayState.cursorTime ?? null,
         version: versionCounter,
       };
     }
@@ -869,7 +870,7 @@ export function createMt5TradeHistoryController(
       closedTrades: entry.closedTradesList,
       openPositions: entry.openPositions,
       replayActive: replayState.active,
-      replayCursorTime: replayState.cursorTime ?? null,
+      replayCursorTime: deps.replayTime?.() ?? replayState.cursorTime ?? null,
       version: versionCounter,
     };
   }

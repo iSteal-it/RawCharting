@@ -25,6 +25,177 @@ const rbs = await vite.ssrLoadModule('/src/replayBrokerSpecs.ts');
 const { ReplayAccountSimulator } = await vite.ssrLoadModule('/src/replaySimulator.ts');
 const jr = await vite.ssrLoadModule('/src/journalReview.ts');
 const { api } = await vite.ssrLoadModule('/src/api.ts');
+const { replayTimestamp, loadReplaySeries } = await vite.ssrLoadModule('/src/replayDate.ts');
+const { foldReplayPrefix, findReplayBar, candleWindow, createReplayFeed } =
+  await vite.ssrLoadModule('/src/replayTickSource.ts');
+const { coalesceReplayTicks, maxUpdatesForInterval } =
+  await vite.ssrLoadModule('/src/replayClock.ts');
+
+test('a paused clock survives repeated timeframe changes across a date boundary', () => {
+  const time = Date.UTC(2026, 0, 2, 9, 1, 12);
+  const origin = Date.UTC(2026, 0, 1, 0, 30);
+  for (const [tf, minutes, expected] of [['5m',5,'09:00'], ['15m',15,'09:00'],
+      ['30m',30,'09:00'], ['1h',60,'08:30'], ['5m',5,'09:00']]) {
+    const bars = Array.from({length: 500}, (_, i) => ({time: origin + i*minutes*60000}));
+    const bar = findReplayBar(bars, tf, time);
+    assert.equal(new Date(bar.time).toISOString().slice(0,16), '2026-01-02T'+expected);
+    assert.ok(candleWindow(bar.time, tf).end > time);
+  }
+});
+
+test('a forming hourly candle uses completed minutes and observed ticks only', () => {
+  const time = Date.UTC(2026, 0, 2, 9, 0, 2);
+  const minutes = [{time: time-62000, high:104, low:99, volume:2},
+    {time: time-2000, high:150, low:50, volume:100}];
+  const ticks = [{time:time-1000, price:105, ordinal:0}, {time, price:103, ordinal:0},
+    {time, price:97, ordinal:1}, {time:time+1, price:90, ordinal:0}];
+  const partial = foldReplayPrefix(100, minutes, ticks, ticks[1]);
+  assert.deepEqual(partial, {open:100, high:105, low:99, price:103, time, ordinal:0, volume:4});
+  const later = foldReplayPrefix(100, minutes, ticks, ticks[3]);
+  assert.equal(later.price, 90);
+  assert.equal(later.low, 90);
+});
+
+test('switching charts resumes on the very next quote even within one millisecond', async () => {
+  const saved = globalThis.fetch;
+  const start = Date.UTC(2026,0,2,9);
+  const time = start+2000;
+  try {
+    globalThis.fetch = async () => Response.json([[start,100],[time,102],[time,101],[time+1,96]]);
+    const feed = createReplayFeed(() => undefined);
+    const bar = {time:start, open:100, high:150, low:50, close:80};
+    const point = {time,price:102,ordinal:0};
+    for (const tf of ['5m','15m','30m','1h','5m']) {
+      const page = await feed.page('TEST',tf,bar,point,new AbortController().signal);
+      assert.equal(page.prefix.price, 102);
+      assert.equal(page.prefix.low, 100);
+      assert.deepEqual(page.future.map(t=>t.price), [101,96]);
+    }
+  } finally { globalThis.fetch = saved; }
+});
+
+test('date replay uses chart time, including offset zones, and rejects skipped times', () => {
+  assert.equal(replayTimestamp('2025-01-01', '00:00', '+05:30'), Date.UTC(2024, 11, 31, 18, 30));
+  assert.equal(replayTimestamp('2025-01-01', '00:00', 'America/New_York'), Date.UTC(2025, 0, 1, 5));
+  assert.throws(() => replayTimestamp('2025-03-09', '02:15', 'America/New_York'), /does not exist/);
+  assert.throws(() => replayTimestamp('2099-01-01', '00:00', 'Etc/UTC'), /past/);
+});
+
+test('date replay keeps 3000 prior candles plus the target and playback queue across pages', async () => {
+  const target = Date.UTC(2025, 0, 1);
+  const bars = Array.from({length: 4100}, (_, i) => ({time: target + (i - 4000) * 60000}));
+  const result = await loadReplaySeries(target, 60000, new AbortController().signal, async (count, to) => {
+    assert.ok(count <= 50000);
+    return { bars: bars.filter(b => b.time <= to).slice(-Math.min(count, 1200)) };
+  });
+  assert.equal(result.partial, false);
+  assert.deepEqual(result.series, bars.slice(1000));
+});
+
+test('date replay reports limited history, market gaps, unavailable data and cancellation', async () => {
+  const controller = new AbortController();
+  const bars = [{ time: 1000 }, { time: 5000 }];
+  const load = target => loadReplaySeries(target, 1000, controller.signal, async () => ({ bars }));
+  const result = await load(3000);
+  assert.equal(result.partial, true);
+  assert.deepEqual(result.series, bars);
+  await assert.rejects(load(500), /No history/);
+  controller.abort();
+  await assert.rejects(load(3000), {name: 'AbortError'});
+});
+
+test('candleWindow handles multi-month bars and replay feed skips empty hours & clips sub-minute fallback', async () => {
+  rbs.setActiveBrokerOffsetMs(0);
+  const w3m = candleWindow(Date.UTC(2026, 0, 1), '3M');
+  assert.equal(w3m.start, Date.UTC(2026, 0, 1));
+  assert.equal(w3m.end, Date.UTC(2026, 3, 1));
+
+  const saved = globalThis.fetch;
+  try {
+    const start = Date.UTC(2026, 0, 2, 0);
+    // 1D bar where 00:00..02:00 are empty and ticks resume at 02:15
+    globalThis.fetch = async (url) => {
+      const u = new URL(String(url), 'http://127.0.0.1');
+      if (u.pathname === '/api/replay/ticks') {
+        const from = Number(u.searchParams.get('from_ms'));
+        const to = Number(u.searchParams.get('to_ms'));
+        const quote = Date.UTC(2026, 0, 2, 2, 15);
+        return Response.json(quote >= from && quote < to ? [[quote, 1.1025]] : []);
+      }
+      return Response.json({ bars: [] });
+    };
+    const feed = createReplayFeed(() => undefined);
+    const bar4h = { time: start, open: 1.1, high: 1.105, low: 1.099, close: 1.1025 };
+    const pg = await feed.page('TEST', '4h', bar4h, null, new AbortController().signal);
+    assert.equal(pg.future.length, 1);
+    assert.equal(pg.future[0].price, 1.1025);
+
+    // Sub-minute 15s fallback must only emit ticks inside [00:00:15, 00:00:30)
+    const minBar = { time: start, open: 1.1, high: 1.105, low: 1.095, close: 1.102 };
+    const feed15 = createReplayFeed((_, tf) => tf === '1m' ? [minBar] : undefined);
+    globalThis.fetch = async () => Response.json([]);
+    const bar15s = { time: start + 15000, open: 1.1, high: 1.103, low: 1.098, close: 1.101 };
+    const pg15 = await feed15.page('TEST', '15s', bar15s, null, new AbortController().signal);
+    assert.ok(pg15.future.every(t => t.time >= start + 15000 && t.time < start + 30000));
+  } finally {
+    globalThis.fetch = saved;
+  }
+});
+
+test('loadReplaySeries includes server-midnight bars ahead of UTC Date.now() and checks barStart', async () => {
+  const futureLabel = Date.now() + 3_600_000;
+  const bars = [
+    { time: futureLabel - 86_400_000 },
+    { time: futureLabel },
+  ];
+  const res = await loadReplaySeries(
+    futureLabel - 2 * 3_600_000,
+    86_400_000,
+    new AbortController().signal,
+    async (_c, to) => ({ bars: bars.filter(b => b.time <= to) }),
+    t => t - 7_200_000,
+  );
+  assert.equal(res.series.length, 2);
+  assert.equal(res.series[1].time, futureLabel);
+});
+
+test('coalesceReplayTicks preserves exact intrabar extremes, volume, and chronological rawTicks while 1h tick cache avoids per-candle fetches', async () => {
+  assert.equal(maxUpdatesForInterval(10), 3);
+  assert.equal(maxUpdatesForInterval(1000), 60);
+  const ticks = Array.from({ length: 120 }, (_, i) => ({
+    time: 1000 + i * 100,
+    price: i === 45 ? 1.125 : i === 88 ? 1.085 : 1.10 + (i % 5) * 0.001,
+    volume: 2,
+    ordinal: 0,
+  }));
+  const coalesced = coalesceReplayTicks(ticks, 3);
+  assert.equal(coalesced.length, 3);
+  assert.equal(coalesced[1].high, 1.125);
+  assert.equal(coalesced[2].low, 1.085);
+  assert.equal(coalesced.reduce((s, c) => s + (c.volume ?? 0), 0), 240);
+  assert.equal(coalesced[1].rawTicks?.length, 40);
+
+  let tickFetchCount = 0;
+  const saved = globalThis.fetch;
+  try {
+    const start = Date.UTC(2026, 0, 2, 9);
+    globalThis.fetch = async (url) => {
+      const u = new URL(String(url), 'http://127.0.0.1');
+      if (u.pathname === '/api/replay/ticks') {
+        tickFetchCount += 1;
+        return Response.json([[start + 1000, 1.1001], [start + 301000, 1.1002], [start + 601000, 1.1003]]);
+      }
+      return Response.json({ bars: [] });
+    };
+    const feed = createReplayFeed(() => undefined);
+    for (let i = 0; i < 3; i++) {
+      await feed.page('EURUSD', '5m', { time: start + i * 300000, open: 1.1, high: 1.11, low: 1.09, close: 1.1 }, null, new AbortController().signal);
+    }
+    assert.equal(tickFetchCount, 1);
+  } finally {
+    globalThis.fetch = saved;
+  }
+});
 
 test('replayBrokerSpecs handles NY17 rollover on DST transition Sundays and forex/stock calcModes', () => {
   // 2026-03-08 21:00 UTC is DST transition Sunday in US (EDT UTC-4 => +3h server offset, i.e. 10800000 ms)

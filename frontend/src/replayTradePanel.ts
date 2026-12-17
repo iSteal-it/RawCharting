@@ -49,6 +49,7 @@ export interface ReplayTradingDeps {
   isPickingReplayCandle?: () => boolean;
   getLiveBar?: (symbol: string, timeframe: string) => OHLCV | null;
   getBarAtOrBefore?: (symbol: string, timeframe: string, timeMs: number) => OHLCV | null;
+  replayPoint?: () => { time: number; price: number } | null;
   getLiveTick?: (symbol: string) => { bid: number; ask: number; time: number } | null;
   lookupWatchlistRate: (cleanPair: string) => number | null;
   formatTime: (ms: number) => string;
@@ -65,7 +66,7 @@ export interface ReplayTradingController {
   onLiveTick: (tick: { symbol: string; bid: number; ask: number; time: number }) => void;
   onWatchlistUpdate: (items: WatchlistTick[]) => void;
   onReplayStart: (cursorTime: number | null) => void;
-  onReplayTick: () => void;
+  onReplayTick: (quotes?: readonly { time: number; price: number }[] | null) => void;
   onReplayStep: () => void;
   onReplayEnd: () => void;
   refreshBrokerSpecs: () => void;
@@ -311,6 +312,12 @@ export function createReplayTradingController(deps: ReplayTradingDeps): ReplayTr
     // Never pull from chart.renderer.dataWindowReadout(): that reflects the hovered crosshair candle,
     // which would corrupt live/replay trading price state whenever the user hovers or clicks in the chart.
     if (mode === 'replay' && replayState.active && replayState.cursorTime !== null) {
+      const point = deps.replayPoint?.();
+      if (point) {
+        // Historical wicks of a newly selected timeframe are not new fills.
+        const { time, price } = point;
+        return { time, open: price, high: price, low: price, close: price };
+      }
       if (cached && cached.time === replayState.cursorTime) {
         return cached;
       }
@@ -1475,13 +1482,33 @@ export function createReplayTradingController(deps: ReplayTradingDeps): ReplayTr
         syncUI();
       }
     },
-    onReplayTick: () => {
+    onReplayTick: (quotes?: readonly { time: number; price: number }[] | null) => {
       if (mode !== 'replay') return;
       const market = deps.getMarket();
+      if (quotes && quotes.length > 1 && (simulator.getSnapshot().openPositions.length > 0 || simulator.pendingOrders().length > 0)) {
+        simNotifiedThisStep = false;
+        for (const q of quotes) {
+          simulator.processMarketBar(
+            { time: q.time, open: q.price, high: q.price, low: q.price, close: q.price },
+            {
+              skipGapCheck: true,
+              symbol: market.symbol,
+              digits: market.digits,
+              isBarStep: false,
+              lookupRate,
+            },
+          );
+        }
+        if (!simNotifiedThisStep) {
+          syncUI();
+        }
+        return;
+      }
       const bar = resolveCurrentBar();
       simNotifiedThisStep = false;
       if (bar) {
         simulator.processMarketBar(bar, {
+          skipGapCheck: true,
           symbol: market.symbol,
           digits: market.digits,
           isBarStep: false,

@@ -11,6 +11,7 @@ interface ReplayDeps {
   series: (symbol: string, tf: string) => OHLCV[] | undefined;
   lookup: (symbol: string, tf: string, time: number) => OHLCV | null;
   interval: () => number;
+  hasActiveTrades: () => boolean;
   changed: () => void;
   warn: (message: string) => void;
 }
@@ -120,13 +121,19 @@ export function createReplayClock(deps: ReplayDeps) {
     const { symbol, tf } = deps.market();
     const intervalMs = currentInterval();
     const maxUpdates = maxUpdatesForInterval(intervalMs);
-    const data = await feed.page(symbol, tf, bar, at, signal, { fast: forPlayback && intervalMs <= 25 });
+    // A span of candle closes is enough for navigation, but can miss an SL/TP
+    // between closes. Always give the simulator the underlying quote sequence.
+    const fast = forPlayback && intervalMs <= 25 && !deps.hasActiveTrades();
+    let data = await feed.page(symbol, tf, bar, at, signal, { fast });
+    if (data.aggregated && deps.hasActiveTrades()) {
+      data = await feed.page(symbol, tf, bar, at, signal);
+    }
     signal.throwIfAborted();
     if (at && at.ordinal === -1 && !data.future.length && data.until >= data.end) {
       page = null;
       return false;
     }
-    const future = forPlayback ? coalesceReplayTicks(data.future, maxUpdates) : data.future;
+    const future = forPlayback || intervalMs <= 25 ? coalesceReplayTicks(data.future, maxUpdates) : data.future;
     restoring = true;
     try {
       if (at || chart.replay.state.nextTime !== bar.time) {
@@ -178,9 +185,8 @@ export function createReplayClock(deps: ReplayDeps) {
   }
 
   async function advance(signal: AbortSignal): Promise<boolean> {
-    if (page?.needsRepace && point) {
+    if (page && point && (page.needsRepace || (page.aggregated && deps.hasActiveTrades()))) {
       const targetBar = page.bar;
-      page.needsRepace = false;
       await prepare(targetBar, point, signal, true);
       signal.throwIfAborted();
     }
@@ -257,7 +263,7 @@ export function createReplayClock(deps: ReplayDeps) {
         }
       }
       if (pending > 8) {
-        anchorTime = now;
+        anchorTime = now - 8 * intervalMs;
         stepsDone = 0;
         pending = 8;
       }

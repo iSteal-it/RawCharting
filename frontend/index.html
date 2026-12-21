@@ -496,7 +496,7 @@
                     <span id="rp-bid-price" class="rp-trade-price">--</span>
                   </button>
 
-                  <div class="rp-lot-box" title="Order Volume (Lots)">
+                  <div id="rp-lot-box" class="rp-lot-box" title="Order Volume (Lots)">
                     <button id="rp-lot-dec-btn" class="rp-lot-step" type="button" aria-label="Decrease lot size">−</button>
                     <input
                       id="rp-lots-input"
@@ -511,13 +511,36 @@
                     <button id="rp-lot-inc-btn" class="rp-lot-step" type="button" aria-label="Increase lot size">+</button>
                   </div>
 
+                  <div id="rp-risk-inline" class="rp-risk-inline hidden" role="group" aria-label="Risk Percent Sizing">
+                    <label class="rp-ri-seg" title="Risk percentage of account balance">
+                      <span class="rp-ri-lbl">R%</span>
+                      <input id="rp-risk-pct-input" class="rp-ri-input rp-ri-pct" type="number" min="0.01" max="100" step="0.01" value="1" aria-label="Risk percent" />
+                    </label>
+                    <div class="rp-ri-seg rp-ri-seg-sl" title="Stop Loss price (below Bid to BUY, above Ask to SELL)">
+                      <span class="rp-ri-lbl">SL</span>
+                      <button id="rp-risk-sl-buy-btn" class="rp-ri-nudge" type="button" title="Set SL 10 pips below Bid (BUY)" aria-label="Set SL 10 pips below Bid">−</button>
+                      <input id="rp-risk-sl-input" class="rp-ri-input rp-ri-sl" type="number" step="any" placeholder="Price" aria-label="Risk Stop Loss price" />
+                      <button id="rp-risk-sl-sell-btn" class="rp-ri-nudge" type="button" title="Set SL 10 pips above Ask (SELL)" aria-label="Set SL 10 pips above Ask">+</button>
+                    </div>
+                    <label class="rp-ri-seg" title="Optional Reward:Risk ratio (e.g. 1.5 or 1:1.5) for automatic Take Profit">
+                      <span class="rp-ri-lbl">1:</span>
+                      <input id="rp-risk-rr-input" class="rp-ri-input rp-ri-rr" type="text" inputmode="decimal" placeholder="RR" autocomplete="off" aria-label="Reward to Risk ratio" />
+                    </label>
+                    <button id="rp-risk-comm-btn" class="rp-ri-comm" type="button" aria-pressed="false" title="Include commission in risk sizing">Comm</button>
+                    <span id="rp-risk-lots-out" class="rp-ri-lots" title="Calculated lot size">-- lot</span>
+                  </div>
+
                   <button id="rp-buy-btn" class="rp-trade-btn rp-buy-btn" type="button" title="Place Market Buy at Ask" disabled>
                     <span class="rp-trade-side">BUY</span>
                     <span id="rp-ask-price" class="rp-trade-price">--</span>
                   </button>
                 </div>
 
-                <span class="rp-sep" aria-hidden="true"></span>
+                <button id="rp-risk-btn" class="rp-btn rp-risk-btn" type="button" aria-pressed="false" title="Switch to Risk % &amp; RR auto lot sizing">
+                  <span>Risk %</span>
+                </button>
+
+                <span id="rp-sltp-sep" class="rp-sep" aria-hidden="true"></span>
 
                 <button id="rp-sltp-btn" class="rp-btn rp-sltp-btn" type="button" title="Set Manual Stop Loss &amp; Take Profit">
                   <span>SL / TP</span>
@@ -529,6 +552,8 @@
                   <span id="rp-trades-count" class="rp-count-badge">0</span>
                 </button>
               </div>
+
+              <div id="rp-risk-status" class="rp-row rp-risk-status hidden" role="status" aria-live="polite"></div>
             </div>
 
             <!-- Replay Simulator Popover: Account & Commission Settings -->

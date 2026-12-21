@@ -21,7 +21,7 @@ export async function loadReplaySeries(
 ) {
   const pages: BarItem[][] = [];
   // Daily/monthly server-date labels can sit up to 14h ahead of UTC Date.now().
-  let to = Date.now() + 86_400_000;
+  let to = Date.now() + (interval >= 86_400_000 ? 86_400_000 : 0);
   let prior = 0;
   let total = 0;
   while (prior < 3000) {
@@ -32,8 +32,14 @@ export async function loadReplaySeries(
     signal.throwIfAborted();
     const bars = response.bars.filter(b => b.time <= to);
     if (!bars.length) break;
-    const before = bars.findIndex(b => b.time >= target);
-    prior += before < 0 ? bars.length : before;
+    let lo = 0, hi = bars.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      const stamp = bars[mid].time;
+      if ((barStart ? barStart(stamp) : stamp) < target) lo = mid + 1;
+      else hi = mid;
+    }
+    prior += lo;
     pages.push(bars);
     total += bars.length;
     if (total > 1_000_000) throw Error('Too many candles. Choose a more recent date.');

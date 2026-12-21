@@ -2,6 +2,12 @@ import { profileKey, reviewKey, equityKey, refreshReview, clearJournalCache } fr
 import { dailyBehavior, holdBand, holdBands } from './journalBehavior';
 import { captureEquity } from './journalEquity';
 import {
+  assignMissingSetupNumbers,
+  buildSetupUnits,
+  cleanSetupNumber,
+  planSetupCascade,
+} from './journalSetup';
+import {
   api,
   type BrokerSymbolSpec,
   type JournalAccountConfig,
@@ -266,6 +272,7 @@ export interface JournalAnalytics {
   byWeekday: JournalGroupStat[];
   activeFields: Record<string, boolean>;
   byCustomField: JournalCustomFieldAnalytics[];
+  unitEntries: JournalEntry[];
 }
 
 interface LocalJournalMirror {
@@ -404,6 +411,7 @@ export function normalizeJournalEntry(raw: Partial<JournalEntry> & { id: string 
     sl_edited: !!raw.sl_edited,
     tp_edited: !!raw.tp_edited,
     rr_edited: !!raw.rr_edited,
+    status_edited: !!raw.status_edited,
     title: String(raw.title || ''),
     symbol: String(raw.symbol || '').trim(),
     timeframe: String(raw.timeframe || '').trim(),
@@ -443,6 +451,7 @@ export function normalizeJournalEntry(raw: Partial<JournalEntry> & { id: string 
     content_html: sanitizeNoteHtml(String(raw.content_html || '')),
     todos_total: Number(raw.todos_total || 0),
     todos_done: Number(raw.todos_done || 0),
+    setup: cleanSetupNumber(raw.setup),
     created_at: Number(raw.created_at || now),
     updated_at: Number(raw.updated_at || now),
   };
@@ -478,6 +487,7 @@ const VALID_CUSTOM_FIELD_TYPES = new Set<JournalCustomFieldType>([
 export const REMOVABLE_BUILTIN_FIELD_IDS = new Set<string>([
   'timeframe',
   'session',
+  'setup',
   'lots',
   'pips',
   'rr',
@@ -488,11 +498,20 @@ export const REMOVABLE_BUILTIN_FIELD_IDS = new Set<string>([
 export const DEFAULT_HIDDEN_BUILTIN_FIELDS: readonly string[] = [
   'timeframe',
   'session',
+  'setup',
   'pips',
   'emotion',
   'rating',
   'tags',
 ];
+export const BUILTIN_FIELDS_VERSION = 1;
+
+function withSetupDefault(hidden: string[], version: number | undefined): string[] {
+  if ((version ?? 0) < BUILTIN_FIELDS_VERSION && !hidden.includes('setup')) {
+    return [...hidden, 'setup'];
+  }
+  return hidden;
+}
 
 export function sanitizeHiddenBuiltinFields(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
@@ -595,6 +614,7 @@ export function createBlankJournalDraft(defaults?: {
   timeframe?: string;
   account_key?: string;
   account_currency?: string;
+  setup?: number | null;
 }): JournalEntrySavePayload {
   const now = Date.now();
   return {
@@ -627,6 +647,7 @@ export function createBlankJournalDraft(defaults?: {
     rating: 0,
     tags: [],
     custom_fields: {},
+    setup: cleanSetupNumber(defaults?.setup),
     traded_at: now,
     source: 'manual',
     source_trade_id: '',
@@ -1238,11 +1259,19 @@ export function computeJournalAnalytics(
   const activeCustomDefs = sanitizeCustomFieldDefs(opts?.customFieldDefs ?? []);
   const activeCustomKeysLower = new Set(activeCustomDefs.map((d) => d.key.toLowerCase()));
 
-  const sql = opts?.summary;
+  const setupActive = Boolean(activeFields.setup);
+  const sql = setupActive ? undefined : opts?.summary;
+  const setupUnits = setupActive ? buildSetupUnits(entries, (e) => tradePips(e)) : null;
   const closedOutcomes = new Set<JournalOutcome>(['win', 'loss', 'breakeven']);
-  const closed = entries.filter((e) => closedOutcomes.has(e.status));
-  const openCount = sql?.openCount ?? entries.filter((e) => e.status === 'open').length;
-  const plannedCount = sql?.plannedCount ?? entries.filter((e) => e.status === 'planned').length;
+  const closed = setupUnits ? setupUnits.closed : entries.filter((e) => closedOutcomes.has(e.status));
+  const summaryEntries = setupUnits ? setupUnits.unitEntries : entries;
+  const openCount = setupUnits
+    ? setupUnits.openCount
+    : sql?.openCount ?? entries.filter((e) => e.status === 'open').length;
+  const plannedCount = setupUnits
+    ? setupUnits.plannedCount
+    : sql?.plannedCount ?? entries.filter((e) => e.status === 'planned').length;
+  const totalUnitCount = setupUnits ? setupUnits.totalEntries : entries.length;
   const sortedCashflows = [...(opts?.balanceOps ?? [])].sort(
     (a, b) => a.time_ms - b.time_ms || compareJournalChronoKeys(`mt5:${a.id}`, `mt5:${b.id}`),
   );
@@ -1281,7 +1310,7 @@ export function computeJournalAnalytics(
   let todosDoneAll = sql?.todosDoneAll ?? 0;
   let journaledCount = 0;
 
-  for (const e of entries) {
+  for (const e of summaryEntries) {
     if (!sql) {
       if (activeFields.rating && e.rating > 0) {
         ratingSum += e.rating;
@@ -1780,7 +1809,7 @@ export function computeJournalAnalytics(
   const weekdayOrder: Record<string, number> = { Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6, Sun: 7 };
 
   return {
-    totalEntries: entries.length,
+    totalEntries: totalUnitCount,
     closedCount: closed.length,
     openCount,
     plannedCount,
@@ -1838,7 +1867,7 @@ export function computeJournalAnalytics(
     avgDailyPnl,
     avgRating: ratingCount > 0 ? roundTo(ratingSum / ratingCount, 1) : null,
     checklistAdherencePct: todosTotalAll > 0 ? roundTo((todosDoneAll / todosTotalAll) * 100, 1) : null,
-    journaledRatePct: entries.length > 0 ? roundTo((journaledCount / entries.length) * 100, 1) : null,
+    journaledRatePct: totalUnitCount > 0 ? roundTo((journaledCount / totalUnitCount) * 100, 1) : null,
     totalDeposits: roundTo(totalDeposits, 2),
     totalWithdrawals: roundTo(totalWithdrawals, 2),
     totalAdjustments: roundTo(totalAdjustments, 2),
@@ -1892,6 +1921,7 @@ export function computeJournalAnalytics(
         return val;
       }),
     })),
+    unitEntries: closed,
   };
 }
 
@@ -2293,6 +2323,7 @@ export function buildJournalCsvContent(
       getCashflowVal: (op) => op.label || 'Transaction',
     },
     { fid: 'timeframe', header: 'Timeframe', getVal: (e) => e.timeframe },
+    { fid: 'setup', header: 'Setup', getVal: (e) => e.setup ?? '' },
     {
       header: 'Direction',
       getVal: (e) => e.side,
@@ -2448,6 +2479,7 @@ function createEmptyBucket(): JournalLocalBucket {
       last_account_key: '',
       accounts: {},
       hidden_builtin_fields: [...DEFAULT_HIDDEN_BUILTIN_FIELDS],
+      builtin_fields_version: BUILTIN_FIELDS_VERSION,
       custom_field_defs: [],
       journal_timezone: 'local',
     },
@@ -2472,8 +2504,12 @@ function normalizeBucket(raw: Partial<JournalLocalBucket> | null | undefined): J
       settingsRaw?.accounts && typeof settingsRaw.accounts === 'object' ? settingsRaw.accounts : {},
     hidden_builtin_fields:
       settingsRaw?.hidden_builtin_fields !== undefined
-        ? sanitizeHiddenBuiltinFields(settingsRaw.hidden_builtin_fields)
+        ? withSetupDefault(
+            sanitizeHiddenBuiltinFields(settingsRaw.hidden_builtin_fields),
+            settingsRaw.builtin_fields_version,
+          )
         : [...DEFAULT_HIDDEN_BUILTIN_FIELDS],
+    builtin_fields_version: settingsRaw?.builtin_fields_version ?? 0,
     custom_field_defs: sanitizeCustomFieldDefs(settingsRaw?.custom_field_defs),
     journal_timezone:
       typeof settingsRaw?.journal_timezone === 'string' && settingsRaw.journal_timezone.trim()
@@ -2552,8 +2588,12 @@ function loadLocalSettings(): JournalSettingsResponse {
         accounts: parsed.accounts && typeof parsed.accounts === 'object' ? parsed.accounts : {},
         hidden_builtin_fields:
           parsed.hidden_builtin_fields !== undefined
-            ? sanitizeHiddenBuiltinFields(parsed.hidden_builtin_fields)
+            ? withSetupDefault(
+                sanitizeHiddenBuiltinFields(parsed.hidden_builtin_fields),
+                parsed.builtin_fields_version,
+              )
             : [...DEFAULT_HIDDEN_BUILTIN_FIELDS],
+        builtin_fields_version: parsed.builtin_fields_version ?? 0,
         custom_field_defs: sanitizeCustomFieldDefs(parsed.custom_field_defs),
         journal_timezone:
           typeof parsed.journal_timezone === 'string' && parsed.journal_timezone.trim()
@@ -2629,13 +2669,6 @@ function loadStoreMirror(): LocalJournalStoreMirror {
         detailsOpen: parsed.detailsOpen !== false,
         buckets,
       };
-      if (raw.includes('"setup"')) {
-        try {
-          localStorage.setItem(JOURNAL_STORE_STORAGE_KEY, JSON.stringify(normalizedMirror));
-        } catch {
-          // ignore storage errors
-        }
-      }
       return normalizedMirror;
     }
   } catch {
@@ -2706,6 +2739,7 @@ export interface JournalStore {
   getUiPrefs: () => { activeEntryId: string | null; listOpen: boolean; detailsOpen: boolean };
   setUiPrefs: (patch: Partial<{ activeEntryId: string | null; listOpen: boolean; detailsOpen: boolean }>) => void;
   recalculatePips: (overrides: PipOverrides, visible: boolean) => Promise<number>;
+  enableSetupField: () => Promise<number>;
   bindTerminal: (jid: string, path: string, accountKey: string) => Promise<void>;
   getSettings: () => JournalSettingsResponse;
   getAccountConfig: (accountKey: string) => JournalAccountConfig | null;
@@ -3069,8 +3103,16 @@ export function createJournalStore(editing:()=>boolean = ()=>false): JournalStor
         accounts: { ...bucket.settings.accounts, ...(serverSettings.accounts || {}) },
         hidden_builtin_fields:
           serverSettings.hidden_builtin_fields !== undefined
-            ? sanitizeHiddenBuiltinFields(serverSettings.hidden_builtin_fields)
-            : sanitizeHiddenBuiltinFields(bucket.settings.hidden_builtin_fields),
+            ? withSetupDefault(
+                sanitizeHiddenBuiltinFields(serverSettings.hidden_builtin_fields),
+                serverSettings.builtin_fields_version,
+              )
+            : withSetupDefault(
+                sanitizeHiddenBuiltinFields(bucket.settings.hidden_builtin_fields),
+                bucket.settings.builtin_fields_version,
+              ),
+        builtin_fields_version:
+          serverSettings.builtin_fields_version ?? bucket.settings.builtin_fields_version ?? 0,
         custom_field_defs:
           serverSettings.custom_field_defs !== undefined
             ? sanitizeCustomFieldDefs(serverSettings.custom_field_defs)
@@ -3155,7 +3197,11 @@ export function createJournalStore(editing:()=>boolean = ()=>false): JournalStor
       if (pending!==bucket.settings || buckets.get(targetJournalId)!==bucket) return bucket.settings;
       bucket.settings = {
         ...saved,
-        hidden_builtin_fields: sanitizeHiddenBuiltinFields(saved.hidden_builtin_fields),
+        hidden_builtin_fields: withSetupDefault(
+          sanitizeHiddenBuiltinFields(saved.hidden_builtin_fields),
+          saved.builtin_fields_version,
+        ),
+        builtin_fields_version: saved.builtin_fields_version ?? bucket.settings.builtin_fields_version ?? 0,
         custom_field_defs: sanitizeCustomFieldDefs(saved.custom_field_defs),
         journal_timezone:
           typeof saved.journal_timezone === 'string' && saved.journal_timezone.trim()
@@ -3188,6 +3234,10 @@ export function createJournalStore(editing:()=>boolean = ()=>false): JournalStor
       patch.hidden_builtin_fields !== undefined
         ? sanitizeHiddenBuiltinFields(patch.hidden_builtin_fields)
         : sanitizeHiddenBuiltinFields(bucket.settings.hidden_builtin_fields);
+    const nextVer =
+      patch.hidden_builtin_fields !== undefined
+        ? BUILTIN_FIELDS_VERSION
+        : bucket.settings.builtin_fields_version ?? 0;
     const nextDefs =
       patch.custom_field_defs !== undefined
         ? sanitizeCustomFieldDefs(patch.custom_field_defs)
@@ -3199,6 +3249,7 @@ export function createJournalStore(editing:()=>boolean = ()=>false): JournalStor
     bucket.settings = {
       ...bucket.settings,
       hidden_builtin_fields: nextHidden,
+      builtin_fields_version: nextVer,
       custom_field_defs: nextDefs,
       journal_timezone: nextTz,
     };
@@ -3217,7 +3268,11 @@ export function createJournalStore(editing:()=>boolean = ()=>false): JournalStor
       });
       bucket.settings = {
         ...saved,
-        hidden_builtin_fields: sanitizeHiddenBuiltinFields(saved.hidden_builtin_fields),
+        hidden_builtin_fields: withSetupDefault(
+          sanitizeHiddenBuiltinFields(saved.hidden_builtin_fields),
+          saved.builtin_fields_version,
+        ),
+        builtin_fields_version: saved.builtin_fields_version ?? bucket.settings.builtin_fields_version ?? 0,
         custom_field_defs: sanitizeCustomFieldDefs(saved.custom_field_defs),
         journal_timezone:
           typeof saved.journal_timezone === 'string' && saved.journal_timezone.trim()
@@ -3468,6 +3523,27 @@ export function createJournalStore(editing:()=>boolean = ()=>false): JournalStor
     const now = Date.now();
     const localId = payload.id || generateJournalId();
     const existing = bucket.entries.find((e) => e.id === localId);
+    const setupHidden = (bucket.settings.hidden_builtin_fields ?? []).includes('setup');
+    const setupUnchanged = cleanSetupNumber(payload.setup) === cleanSetupNumber(existing?.setup);
+    const setupPlan =
+      setupHidden && setupUnchanged
+        ? { ok: true as const, updates: [] }
+        : planSetupCascade(
+            bucket.entries,
+            {
+              id: localId,
+              symbol: payload.symbol,
+              side: payload.side,
+              open_time: payload.open_time,
+              close_time: payload.close_time,
+              traded_at: payload.traded_at,
+              source_trade_id: payload.source_trade_id,
+            },
+            cleanSetupNumber(payload.setup),
+          );
+    if (!setupPlan.ok) {
+      throw new Error(setupPlan.message);
+    }
     if (payload.source === 'mt5' && !existing &&
         (!bucket.settings.mt5_binding || payload.account_key !== bucket.settings.mt5_binding.account_key)) {
       throw new Error('This trade does not belong to the locked account.');
@@ -3475,8 +3551,17 @@ export function createJournalStore(editing:()=>boolean = ()=>false): JournalStor
     if (!payload.pip_manual) {
       payload = { ...payload, pips: pipValues(payload, bucket.settings.pip_overrides).pips, pip_manual: false };
     }
+    const closedOutcomeSet = new Set<JournalOutcome>(['win', 'loss', 'breakeven']);
+    const statusEdited = Boolean(
+      existing?.status_edited ||
+        (existing &&
+          closedOutcomeSet.has(existing.status) &&
+          closedOutcomeSet.has(payload.status) &&
+          payload.status !== existing.status),
+    );
     const localRecord = normalizeJournalEntry({
       ...payload,
+      status_edited: statusEdited,
       id: localId,
       created_at: existing?.created_at || now,
       updated_at: now,
@@ -3485,11 +3570,22 @@ export function createJournalStore(editing:()=>boolean = ()=>false): JournalStor
     const revision = snapshots.get(bucket.entries)?.revision;
     dirtyIds.add(localId);
     deletedIds.delete(localId);
+    const prevSnapshot = existing;
+    const prevCascade = new Map<string, { prev: JournalEntry; optimistic: JournalEntry }>();
     const preIdx = bucket.entries.findIndex((e) => e.id === localId);
     if (preIdx >= 0) {
       bucket.entries[preIdx] = localRecord;
     } else {
       bucket.entries.unshift(localRecord);
+    }
+    for (const upd of setupPlan.updates) {
+      const cIdx = bucket.entries.findIndex((e) => e.id === upd.id);
+      if (cIdx < 0) continue;
+      const prev = bucket.entries[cIdx];
+      const optimistic = { ...prev, setup: upd.setup, updated_at: now };
+      prevCascade.set(upd.id, { prev, optimistic });
+      bucket.entries[cIdx] = optimistic;
+      dirtyIds.add(upd.id);
     }
     bucket.entries = sortJournalEntries(bucket.entries);
     syncBookEntryCount(targetJid);
@@ -3505,7 +3601,56 @@ export function createJournalStore(editing:()=>boolean = ()=>false): JournalStor
       );
       saved = normalizeJournalEntry(serverEntry);
       if (bucket.entries === pending) totals = serverEntry;
-    } catch {
+      if (Array.isArray(serverEntry.setup_updates)) {
+        for (const upd of serverEntry.setup_updates) {
+          const tracked = prevCascade.get(upd.id);
+          const cIdx = bucket.entries.findIndex((e) => e.id === upd.id);
+          if (cIdx >= 0 && (!tracked || bucket.entries[cIdx] === tracked.optimistic)) {
+            bucket.entries[cIdx] = { ...bucket.entries[cIdx], setup: upd.setup, updated_at: upd.updated_at };
+            dirtyIds.delete(upd.id);
+          }
+        }
+      } else if (prevCascade.size > 0) {
+        // Older backend process (not yet restarted) doesn't return setup_updates; persist
+        // cascaded entries individually instead of clearing dirtyIds and letting sync revert them.
+        const entriesToPush = Array.from(prevCascade.entries());
+        const movingUp = entriesToPush.some(([, tr]) => (tr.optimistic.setup ?? 0) > (tr.prev.setup ?? 0));
+        if (movingUp) entriesToPush.reverse();
+        for (const [updId, tracked] of entriesToPush) {
+          try {
+            const synced = await api.saveJournalEntry(
+              { ...tracked.optimistic, id: updId, journal_id: targetJid, terminal_path: bucket.settings.mt5_binding?.path },
+              keepalive,
+            );
+            const cIdx = bucket.entries.indexOf(tracked.optimistic);
+            if (cIdx >= 0) bucket.entries[cIdx] = normalizeJournalEntry(synced);
+            dirtyIds.delete(updId);
+          } catch {
+            // Keep dirtyId so the next sync persists the cascaded setup number.
+          }
+        }
+      }
+    } catch (err: any) {
+      const status = err?.status;
+      const msg = String(err?.message || '');
+      if ((status === 400 || status === 409) && /setup/i.test(msg)) {
+        dirtyIds.delete(localId);
+        const curIdx = bucket.entries.indexOf(localRecord);
+        if (curIdx >= 0) {
+          if (prevSnapshot) bucket.entries[curIdx] = prevSnapshot;
+          else bucket.entries.splice(curIdx, 1);
+        }
+        for (const [updId, tracked] of prevCascade.entries()) {
+          dirtyIds.delete(updId);
+          const cIdx = bucket.entries.indexOf(tracked.optimistic);
+          if (cIdx >= 0) bucket.entries[cIdx] = tracked.prev;
+        }
+        bucket.entries = sortJournalEntries(bucket.entries);
+        syncBookEntryCount(targetJid);
+        persist();
+        if (targetJid === activeJournalId) emit('save');
+        throw err instanceof Error ? err : new Error(msg);
+      }
       // keep dirty for next server sync
     }
 
@@ -3669,6 +3814,63 @@ export function createJournalStore(editing:()=>boolean = ()=>false): JournalStor
       if (jid === activeJournalId) emit('settings');
       broadcastMutation('settings-updated');
       return result.updated;
+    },
+    enableSetupField: async () => {
+      const jid = activeJournalId;
+      const bucket = ensureBucket(jid);
+      const revision = snapshots.get(bucket.entries)?.revision;
+      try {
+        const res = await api.enableJournalSetup(jid, revision);
+        const target = ensureBucket(jid);
+        target.settings = {
+          ...res.settings,
+          hidden_builtin_fields: withSetupDefault(
+            sanitizeHiddenBuiltinFields(res.settings.hidden_builtin_fields),
+            res.settings.builtin_fields_version,
+          ),
+          builtin_fields_version: res.settings.builtin_fields_version ?? BUILTIN_FIELDS_VERSION,
+          custom_field_defs: sanitizeCustomFieldDefs(res.settings.custom_field_defs),
+          journal_timezone:
+            typeof res.settings.journal_timezone === 'string' && res.settings.journal_timezone.trim()
+              ? res.settings.journal_timezone.trim()
+              : target.settings.journal_timezone || 'local',
+        };
+        mergeServerEntries(jid, target, res);
+        preview = undefined;
+        persist();
+        if (jid === activeJournalId) emit('sync');
+        broadcastMutation('settings-updated');
+        broadcastMutation('journal-updated');
+        return res.updated;
+      } catch {
+        // Offline fallback: unhide locally and auto-number unnumbered entries chronologically.
+        const target = ensureBucket(jid);
+        const nextHidden = sanitizeHiddenBuiltinFields(
+          (target.settings.hidden_builtin_fields ?? []).filter((id) => id !== 'setup'),
+        );
+        target.settings = {
+          ...target.settings,
+          hidden_builtin_fields: nextHidden,
+          builtin_fields_version: BUILTIN_FIELDS_VERSION,
+        };
+        const updates = assignMissingSetupNumbers(target.entries);
+        if (updates.length > 0) {
+          const map = new Map(updates.map((u) => [u.id, u.setup]));
+          const now = Date.now();
+          const dirty = getDirtySet(jid);
+          target.entries = target.entries.map((e) => {
+            if (!map.has(e.id)) return e;
+            dirty.add(e.id);
+            return { ...e, setup: map.get(e.id)!, updated_at: now };
+          });
+          preview = undefined;
+        }
+        persist();
+        if (jid === activeJournalId) emit('sync');
+        broadcastMutation('settings-updated');
+        broadcastMutation('journal-updated');
+        return updates.length;
+      }
     },
     bindTerminal: async (jid, path, accountKey) => {
       const settings = await api.bindJournalTerminal(jid, path, accountKey);

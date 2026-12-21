@@ -2833,6 +2833,7 @@ async function bootstrap() {
       return bars ? findReplayBar(bars, tf, time) ?? null : liveBridge.getBarAtOrBefore(symbol, tf, time);
     },
     interval: () => getReplaySpeed().intervalMs,
+    hasActiveTrades: () => replayTrading?.simulator.hasActiveTrades() ?? false,
     changed: syncReplayUI,
     warn: msg => showAppToast(msg, 'warn'),
   });

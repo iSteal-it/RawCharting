@@ -2,6 +2,8 @@ import { saveReview, profileKey } from './profileStorage';
 import { createPager, pageRange, TRADE_PAGE_SIZE } from './journalPager';
 import type { JournalEntry, JournalCustomFieldDef } from './api';
 import { computeJournalAnalytics, formatJournalPnl, getJournalEntryEffectiveTime, toLocalDateKey, type JournalStore } from './journalStore';
+import { buildSetupUnits } from './journalSetup';
+import { tradePips } from './journalPips';
 import { matchesTrade, readReview, reviewFields, reviewValue, type Filter } from './journalReview';
 import { backupBook, restoreBook, mt4Archive, type Archive } from './journalArchive';
 import { replayBars, replayFrames, showTradeReplay, type ReplayFrame } from './journalReplay';
@@ -200,10 +202,11 @@ export function initReviewTools(store: JournalStore, rowsForAccount: () => Journ
       }
     }
     function whatIf(){
+      const setupOn = !(settings.hidden_builtin_fields ?? []).includes('setup');
       const base=closed.filter(e=>matchesTrade(e,filter(),tz) && Number.isFinite(e.pnl));
       body.append(el('p','Simulate skipping entries in the '+(active()?'filtered ':'')+'journal range. Leave any rule blank to ignore it. Your trades stay unchanged.'));
       const controls=grid(body);
-      const cap=field(controls,'Max entries per day','','number');
+      const cap=field(controls,setupOn?'Max setups per day':'Max entries per day','','number');
       const streak=field(controls,'Stop after consecutive losses','','number');
       const limit=field(controls,'Daily net loss limit ('+ccy+')','','number');
       cap.min=streak.min='1';limit.step='0.01';limit.min='0.01';
@@ -215,13 +218,13 @@ export function initReviewTools(store: JournalStore, rowsForAccount: () => Journ
       function draw(){
         if(![cap,streak,limit].every(i=>i.reportValidity()))return;
         const {kept,reasons}=simulate(base,tz,{cap:+cap.value,losses:+streak.value,limit:+limit.value,
-          session:session.value,skip:skip.value,exclude:exclude.value});
-        const [a,b]=[base,kept].map(rows=>computeJournalAnalytics(rows,{timeZone:tz}));
+          session:session.value,skip:skip.value,exclude:exclude.value},setupOn);
+        const [a,b]=[base,kept].map(rows=>computeJournalAnalytics(rows,{timeZone:tz,hiddenFields:settings.hidden_builtin_fields}));
         const metrics=(r:typeof a)=>[String(r.closedCount),money(r.netPnl),r.winRatePct==null?'—':r.winRatePct+'%',
           money(r.avgPnl),money(-r.maxDrawdown),r.profitFactor===Infinity?'∞':r.profitFactor?.toFixed(2)??'—'];
         const left=metrics(a),right=metrics(b);
         body.querySelector('table')?.remove();
-        table(['Metric','Actual','What if'],['Closed trades','Net P&L','Win rate','Avg trade','Max drawdown','Profit factor'].map((m,i)=>[m,left[i],right[i]]));
+        table(['Metric','Actual','What if'],[setupOn?'Closed setups':'Closed trades','Net P&L','Win rate',setupOn?'Avg setup':'Avg trade','Max drawdown','Profit factor'].map((m,i)=>[m,left[i],right[i]]));
         info.textContent=base.length?'Net change '+money(b.netPnl-a.netPnl)+' · '+(base.length-kept.length)+' skipped  '+[...reasons].map(([k,v])=>k+' × '+v).join(' · '):'No closed trades with P&L in this selection.';
       }
       button(body,'Run scenario',draw);
@@ -231,9 +234,11 @@ export function initReviewTools(store: JournalStore, rowsForAccount: () => Journ
       draw();
     }
     function compare() {
+      const setupOn = !(settings.hidden_builtin_fields ?? []).includes('setup');
+      const pool = setupOn ? buildSetupUnits(closed, tradePips).closed : closed;
       body.append(el('p','Compare two periods within the journal range. Active dashboard filters other than dates apply to both.'));
       const controls = grid(body);
-      const dates = [...new Set(closed.map(e=>toLocalDateKey(getJournalEntryEffectiveTime(e),tz)))].sort();
+      const dates = [...new Set(pool.map(e=>toLocalDateKey(getJournalEntryEffectiveTime(e),tz)))].sort();
       const midpoint = Math.floor(dates.length/2);
       const ranges = ['A','B'].map((label,i)=>[
         field(controls,label+' · From',dates[i?midpoint:0],'date'),
@@ -242,12 +247,12 @@ export function initReviewTools(store: JournalStore, rowsForAccount: () => Journ
         const reports = ranges.map(([lo,hi])=>{
           if (!lo.value || !hi.value || lo.value>hi.value) throw Error('Choose two valid date ranges.');
           const f = {...filter(),from:lo.value,to:hi.value};
-          const a = computeJournalAnalytics(closed.filter(e=>matchesTrade(e,f,tz)),{timeZone:tz});
+          const a = computeJournalAnalytics(pool.filter(e=>matchesTrade(e,f,tz)),{timeZone:tz,hiddenFields:settings.hidden_builtin_fields});
           return [String(a.closedCount),money(a.netPnl),a.winRatePct==null?'—':a.winRatePct+'%',
             money(a.avgPnl),money(a.avgDailyPnl),money(-a.maxDrawdown),a.profitFactor===Infinity?'∞':a.profitFactor?.toFixed(2)??'—'];
         });
         body.querySelector('table')?.remove();
-        table(['Metric','A','B'],['Closed trades','Net P&L','Win rate','Avg trade','Avg day','Max drawdown','Profit factor']
+        table(['Metric','A','B'],[setupOn?'Closed setups':'Closed trades','Net P&L','Win rate',setupOn?'Avg setup':'Avg trade','Avg day','Max drawdown','Profit factor']
           .map((name,i)=>[name,reports[0][i],reports[1][i]]));
       };
       button(body,'Compare periods',draw);
@@ -280,7 +285,9 @@ export function initReviewTools(store: JournalStore, rowsForAccount: () => Journ
         if (!available.includes(key)) pick.add(new Option(key,key));
         pick.value=key;
       });
-      const matching = closed.filter(e => matchesTrade(e, filter(), tz));
+      const setupOn = !(settings.hidden_builtin_fields ?? []).includes('setup');
+      const unitClosed = setupOn ? buildSetupUnits(closed, tradePips).closed : closed;
+      const matching = unitClosed.filter(e => matchesTrade(e, filter(), tz));
       for(const key of ['Playbook','Primary mistake','Plan adherence','Broken rule']) {
         const groups = new Map<string,JournalEntry[]>();
         for (const e of matching) {
@@ -292,10 +299,10 @@ export function initReviewTools(store: JournalStore, rowsForAccount: () => Journ
         }
         if (!groups.size) continue;
         const grouped = [...groups];
-        pagedTable([key,'Trades','Win %','Net P&L'], grouped.length, i => {
+        pagedTable([key,setupOn?'Setups':'Trades','Win %','Net P&L'], grouped.length, i => {
           const [val, list] = grouped[i];
-          const a = computeJournalAnalytics(list, {timeZone: tz});
-          return [val,String(list.length),a.winRatePct==null?'—':a.winRatePct+'%',money(a.netPnl)];
+          const a = computeJournalAnalytics(list, {timeZone: tz, hiddenFields: settings.hidden_builtin_fields});
+          return [val,String(a.closedCount),a.winRatePct==null?'—':a.winRatePct+'%',money(a.netPnl)];
         });
       }
     }
@@ -328,7 +335,9 @@ export function initReviewTools(store: JournalStore, rowsForAccount: () => Journ
         const from = start.toISOString().slice(0,10);
         start.setUTCDate(start.getUTCDate()+(week?6:0));
         const to = start.toISOString().slice(0,10);
-        const a=computeJournalAnalytics(closed.filter(e=>matchesTrade(e,{from,to},tz)),{timeZone:tz});
+        const setupOn = !(settings.hidden_builtin_fields ?? []).includes('setup');
+        const reviewPool = setupOn ? buildSetupUnits(closed, tradePips).closed : closed;
+        const a=computeJournalAnalytics(reviewPool.filter(e=>matchesTrade(e,{from,to},tz)),{timeZone:tz,hiddenFields:settings.hidden_builtin_fields});
         summary.textContent=from+(week?' – '+to:'')+' · '+a.closedCount+' closed · '+money(a.netPnl);
         notes.value = prefs.notes[kind.value+from] || '';
         const noteKey = kind.value + from;

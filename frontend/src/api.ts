@@ -179,6 +179,7 @@ export interface SavedNote {
   content_html: string;
   todos_total?: number;
   todos_done?: number;
+  setup?: number | null;
   created_at?: number;
   updated_at?: number;
 }
@@ -198,6 +199,7 @@ export interface JournalEntry {
   sl_edited?: boolean;
   tp_edited?: boolean;
   rr_edited?: boolean;
+  status_edited?: boolean;
   title: string;
   symbol: string;
   timeframe: string;
@@ -237,6 +239,7 @@ export interface JournalEntry {
   content_html: string;
   todos_total?: number;
   todos_done?: number;
+  setup?: number | null;
   created_at?: number;
   updated_at?: number;
 }
@@ -282,6 +285,7 @@ export type JournalEntrySavePayload = {
   content_html: string;
   todos_total?: number;
   todos_done?: number;
+  setup?: number | null;
 };
 
 export interface ChartNoteCardRecord {
@@ -429,6 +433,7 @@ export interface JournalSettingsResponse {
   last_account_key: string;
   accounts: Record<string, JournalAccountConfig>;
   hidden_builtin_fields?: string[];
+  builtin_fields_version?: number;
   custom_field_defs?: JournalCustomFieldDef[];
   journal_timezone?: string;
 }
@@ -754,7 +759,8 @@ export type JournalSummary = {
   profitFactor: number | null; avgPnl: number | null;
 };
 
-export type JournalTotals = { revision?: string; summary?: JournalSummary };
+export type JournalSetupUpdate = { id: string; setup: number; updated_at: number };
+export type JournalTotals = { revision?: string; summary?: JournalSummary; setup_updates?: JournalSetupUpdate[] };
 export type JournalSnapshot = JournalTotals & {
   entries: JournalEntry[]; unchanged?: boolean;
 };
@@ -1019,6 +1025,13 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  enableJournalSetup: (journal_id: string, known_revision?: string) =>
+    orderedFetch<JournalSnapshot & { settings: JournalSettingsResponse; updated: number }>(
+      '/api/storage/journal/setup/enable',
+      { method: 'POST', body: JSON.stringify({ journal_id, known_revision }) },
+      `journal:${journal_id}`,
+    ),
 
   recalculatePips: (journal_id: string, sizes: Record<string, number | null>, overrides: Record<string, number>, visible: boolean) =>
     orderedFetch<{ updated: number; settings: JournalSettingsResponse }>(

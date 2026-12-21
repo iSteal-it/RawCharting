@@ -3,8 +3,10 @@ import { clockCorrection, type OHLCV, type Vela } from '@luxalgo/vela';
 import { api, type WatchlistTick } from './api';
 import { showAppToast } from './buttonFeedback';
 import { attachDraggablePanel, type DraggablePanelHandle } from './draggablePanel';
+import { profileKey } from './profileStorage';
 import {
   clearBrokerSymbolSpecs,
+  computeGrossPnlUsd,
   formatPrice,
   formatUsd,
   formatUsdSigned,
@@ -12,6 +14,7 @@ import {
   normalizeBrokerSymbol,
   resolveInstrumentSpec,
   roundCents,
+  roundToDigits,
   setBrokerSymbolSpec,
   setBrokerSymbolSpecs,
   type QuoteRateLookup,
@@ -20,10 +23,13 @@ import {
   LIVE_DEMO_SIM_STORAGE_KEY,
   REPLAY_SIM_STORAGE_KEY,
   ReplayAccountSimulator,
+  calculateRiskOrderPlan,
   evaluateTargetImpact,
+  parseRrRatio,
   type OrderSide,
   type ReplayAccountSnapshot,
   type ReplayPosition,
+  type RiskOrderPlanResult,
 } from './replaySimulator';
 import {
   REPLAY_TRADES_LAYER_ID,
@@ -77,6 +83,52 @@ export interface ReplayTradingController {
 }
 
 type PopoverKind = 'account' | 'sltp' | 'trades' | null;
+
+const REPLAY_RISK_PREFS_KEY = profileKey('rawcharting_replay_risk_v1');
+
+interface PersistedRiskPrefs {
+  riskPct: number;
+  rrText: string;
+  includeCommission: boolean;
+}
+
+function loadRiskPrefs(): PersistedRiskPrefs {
+  try {
+    const raw = localStorage.getItem(REPLAY_RISK_PREFS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<PersistedRiskPrefs>;
+      const pct = Number(parsed?.riskPct);
+      const rrText = typeof parsed?.rrText === 'string' ? parsed.rrText.trim() : '';
+      const safeRr = Number.isNaN(parseRrRatio(rrText)) ? '' : rrText;
+      return {
+        riskPct: Number.isFinite(pct) && pct >= 0.01 && pct <= 100 ? pct : 1,
+        rrText: safeRr,
+        includeCommission: parsed?.includeCommission === true,
+      };
+    }
+  } catch {
+    // ignore corrupted storage
+  }
+  return { riskPct: 1, rrText: '', includeCommission: false };
+}
+
+function saveRiskPrefs(prefs: PersistedRiskPrefs): void {
+  try {
+    localStorage.setItem(REPLAY_RISK_PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    // ignore storage quota failures
+  }
+}
+
+function formatRatioLabel(rr: number): string {
+  const rounded = Number(rr.toFixed(2));
+  return `1:${rounded}`;
+}
+
+function formatRiskPctBadge(pct: number): string {
+  const rounded = Number(pct.toFixed(2));
+  return `${rounded}%`;
+}
 
 function byId<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id);
@@ -139,6 +191,7 @@ export function createReplayTradingController(deps: ReplayTradingDeps): ReplayTr
     sltpDot: byId<HTMLSpanElement>(`${pfx}-sltp-dot`),
     tradesBtn: byId<HTMLButtonElement>(`${pfx}-trades-btn`),
     tradesCount: byId<HTMLSpanElement>(`${pfx}-trades-count`),
+    lotBox: document.getElementById(`${pfx}-lots-input`)?.closest<HTMLDivElement>('.rp-lot-box') ?? null,
 
     accountPopover: byId<HTMLDivElement>(`${pfx}-account-popover`),
     accountClose: byId<HTMLButtonElement>(`${pfx}-account-close`),
@@ -190,11 +243,38 @@ export function createReplayTradingController(deps: ReplayTradingDeps): ReplayTr
     tradesList: byId<HTMLDivElement>(`${pfx}-trades-list`),
   };
 
+  const riskBtnEl = mode === 'replay' ? document.getElementById(`${pfx}-risk-btn`) as HTMLButtonElement | null : null;
+  const riskInlineEl = mode === 'replay' ? document.getElementById(`${pfx}-risk-inline`) as HTMLDivElement | null : null;
+  const riskStatusEl = mode === 'replay' ? document.getElementById(`${pfx}-risk-status`) as HTMLDivElement | null : null;
+  const riskDom = riskBtnEl && riskInlineEl && riskStatusEl
+    ? {
+        btn: riskBtnEl,
+        inline: riskInlineEl,
+        status: riskStatusEl,
+        sltpSep: document.getElementById(`${pfx}-sltp-sep`),
+        pctInput: byId<HTMLInputElement>(`${pfx}-risk-pct-input`),
+        slInput: byId<HTMLInputElement>(`${pfx}-risk-sl-input`),
+        slBuyBtn: byId<HTMLButtonElement>(`${pfx}-risk-sl-buy-btn`),
+        slSellBtn: byId<HTMLButtonElement>(`${pfx}-risk-sl-sell-btn`),
+        rrInput: byId<HTMLInputElement>(`${pfx}-risk-rr-input`),
+        commBtn: byId<HTMLButtonElement>(`${pfx}-risk-comm-btn`),
+        lotsOut: byId<HTMLSpanElement>(`${pfx}-risk-lots-out`),
+      }
+    : null;
+
   let openPopover: PopoverKind = null;
   let activeLedgerTab: 'open' | 'pending' | 'history' = 'open';
   let sltpTargetValue: string = 'preset';
   let presetSl: number | null = null;
   let presetTp: number | null = null;
+  const riskPrefs: PersistedRiskPrefs = riskDom ? loadRiskPrefs() : { riskPct: 1, rrText: '', includeCommission: false };
+  let riskModeOpen = false;
+  let lastRiskUiSig = '';
+  if (riskDom) {
+    riskDom.pctInput.value = String(riskPrefs.riskPct);
+    riskDom.rrInput.value = riskPrefs.rrText;
+    riskDom.commBtn.setAttribute('aria-pressed', String(riskPrefs.includeCommission));
+  }
   let lastLedgerListSig = '';
   const ledgerPages = {open: 0, pending: 0, history: 0};
   let pagerSignature = '';
@@ -276,6 +356,9 @@ export function createReplayTradingController(deps: ReplayTradingDeps): ReplayTr
         if (last && last.close > 0) {
           cachedCrossRates.set(cleanPair, last.close);
           failedRateRetryAfter.delete(cleanPair);
+          if (isVisibleFn()) {
+            syncUI();
+          }
         } else {
           failedRateRetryAfter.set(cleanPair, Date.now() + SPEC_RETRY_COOLDOWN_MS);
         }
@@ -715,6 +798,176 @@ export function createReplayTradingController(deps: ReplayTradingDeps): ReplayTr
     return true;
   }
 
+  function parseRiskPctInput(): number {
+    if (!riskDom) return NaN;
+    if (riskDom.pctInput.validity.badInput) return NaN;
+    const raw = riskDom.pctInput.value.trim();
+    if (!raw) return NaN;
+    const val = Number(raw);
+    return Number.isFinite(val) && val >= 0.01 && val <= 100 ? val : NaN;
+  }
+
+  function defaultSlPriceForSide(quotes: NonNullable<ReturnType<typeof resolveCurrentQuotes>>, side: OrderSide): number | null {
+    const offset = quotes.spec.pipSize * 10;
+    const raw = side === 'BUY' ? quotes.bid - offset : quotes.ask + offset;
+    if (!Number.isFinite(raw) || raw <= 0) return null;
+    return roundToDigits(raw, quotes.spec.digits);
+  }
+
+  function prefillDefaultRiskSl(side: OrderSide = 'BUY', quotesArg?: ReturnType<typeof resolveCurrentQuotes> | null) {
+    if (!riskDom) return;
+    const q = quotesArg !== undefined ? quotesArg : resolveCurrentQuotes();
+    if (!q) return;
+    const candidate = defaultSlPriceForSide(q, side);
+    if (candidate === null) return;
+    riskDom.slInput.step = q.spec.point.toString();
+    riskDom.slInput.value = formatPrice(candidate, q.spec.digits);
+    lastRiskUiSig = '';
+  }
+
+  function setRiskMode(nextOpen: boolean, focusSl = false) {
+    if (!riskDom) return;
+    riskModeOpen = nextOpen;
+    dom.lotBox?.classList.toggle('hidden', nextOpen);
+    dom.sltpBtn.classList.toggle('hidden', nextOpen);
+    riskDom.sltpSep?.classList.toggle('hidden', nextOpen);
+    riskDom.inline.classList.toggle('hidden', !nextOpen);
+    riskDom.status.classList.toggle('hidden', !nextOpen);
+    riskDom.btn.classList.toggle('is-armed', nextOpen);
+    riskDom.btn.classList.toggle('active', nextOpen);
+    riskDom.btn.setAttribute('aria-pressed', String(nextOpen));
+    riskDom.btn.title = nextOpen
+      ? 'Switch back to manual lot size & SL / TP'
+      : 'Switch to Risk % & RR auto lot sizing';
+    lastRiskUiSig = '';
+
+    if (nextOpen) {
+      if (openPopover === 'sltp') setPopover(null);
+      const q = resolveCurrentQuotes();
+      if (q) {
+        riskDom.slInput.step = q.spec.point.toString();
+        if (!riskDom.slInput.value.trim()) {
+          prefillDefaultRiskSl('BUY', q);
+        }
+      }
+      syncUI();
+      barDrag.syncPosition();
+      if (openPopover !== null) positionPopoversAboveBar();
+      if (focusSl) {
+        requestAnimationFrame(() => {
+          riskDom.slInput.focus();
+          riskDom.slInput.select();
+        });
+      }
+    } else {
+      syncUI();
+      barDrag.syncPosition();
+      if (openPopover !== null) positionPopoversAboveBar();
+    }
+  }
+
+  function evaluateRiskState(
+    quotes: ReturnType<typeof resolveCurrentQuotes> | null,
+    snap?: ReplayAccountSnapshot,
+  ): {
+    pct: number;
+    rr: number | null;
+    sl: number | null;
+    planRes: RiskOrderPlanResult | null;
+    inputError: string | null;
+  } {
+    const pct = riskDom ? parseRiskPctInput() : riskPrefs.riskPct;
+    const rr = riskDom ? parseRrRatio(riskDom.rrInput.value) : parseRrRatio(riskPrefs.rrText);
+    const sl = riskDom ? parseOptionalPrice(riskDom.slInput) : null;
+
+    let inputError: string | null = null;
+    if (Number.isNaN(pct)) {
+      inputError = 'Enter a Risk % between 0.01 and 100.';
+    } else if (Number.isNaN(rr)) {
+      inputError = 'Enter a valid RR ratio like 1.5 or 1:1.5.';
+    } else if (sl !== null && Number.isNaN(sl)) {
+      inputError = 'Enter a valid positive Stop Loss price.';
+    }
+
+    if (inputError || sl === null || !quotes) {
+      return { pct, rr, sl, planRes: null, inputError };
+    }
+
+    const acct = snap ?? simulator.getSnapshot();
+    const planRes = calculateRiskOrderPlan({
+      balance: acct.balance,
+      riskPct: pct,
+      sl,
+      rr,
+      includeCommission: riskPrefs.includeCommission,
+      commissionPerLot: acct.config.commissionPerLot,
+      spec: quotes.spec,
+      bid: quotes.bid,
+      ask: quotes.ask,
+      lookupRate,
+    });
+    return { pct, rr, sl, planRes, inputError: null };
+  }
+
+  function placeRiskOrder(side: OrderSide): boolean {
+    if (!riskDom) return placeOrder(side);
+    const quotes = resolveCurrentQuotes();
+    if (!quotes) {
+      showAppToast('Click a candle on the chart first to start Replay.', 'warn', 2000);
+      return false;
+    }
+    const state = evaluateRiskState(quotes);
+    if (state.inputError) {
+      showAppToast(state.inputError, 'warn', 2400);
+      return false;
+    }
+    if (state.sl === null || !state.planRes) {
+      showAppToast('Enter a Stop Loss price to calculate Risk % lot size.', 'warn', 2400);
+      return false;
+    }
+    if (!state.planRes.ok) {
+      showAppToast(state.planRes.error, 'warn', 2600);
+      return false;
+    }
+    const { plan } = state.planRes;
+    if (plan.side !== side) {
+      showAppToast(
+        plan.side === 'BUY'
+          ? 'Stop Loss is below Bid (BUY setup). Click + or move SL above Ask to SELL.'
+          : 'Stop Loss is above Ask (SELL setup). Click − or move SL below Bid to BUY.',
+        'warn',
+        2600,
+      );
+      return false;
+    }
+
+    const res = simulator.placeMarketOrder({
+      side,
+      lots: plan.lots,
+      sl: plan.sl,
+      tp: plan.tp,
+      symbol: quotes.spec.symbol,
+      digits: quotes.spec.digits,
+      bid: quotes.bid,
+      askOverride: quotes.askOverride,
+      marketTime: quotes.time,
+      openedOnBarTime: quotes.time,
+      lookupRate,
+    });
+    if (!res.ok) {
+      showAppToast(res.error, 'warn', 2600);
+      return false;
+    }
+    return true;
+  }
+
+  function formatPipValueLabel(usdPerPip1Lot: number): string {
+    if (!Number.isFinite(usdPerPip1Lot) || usdPerPip1Lot <= 0) return '';
+    return usdPerPip1Lot >= 0.01
+      ? `$${usdPerPip1Lot.toFixed(2)}/pip/lot`
+      : `$${usdPerPip1Lot.toFixed(4)}/pip/lot`;
+  }
+
   function parseOptionalPrice(input: HTMLInputElement): number | null {
     if (input.validity.badInput) return NaN;
     const raw = input.value.trim();
@@ -1104,10 +1357,15 @@ export function createReplayTradingController(deps: ReplayTradingDeps): ReplayTr
   function syncUI() {
     const market = deps.getMarket();
     const cleanActive = normalizeBrokerSymbol(market.symbol);
-    if (cleanActive && cleanActive !== lastActiveCleanSymbol) {
+    const symbolChanged = Boolean(cleanActive && cleanActive !== lastActiveCleanSymbol);
+    if (symbolChanged) {
       lastActiveCleanSymbol = cleanActive;
       presetSl = null;
       presetTp = null;
+      if (riskDom) {
+        riskDom.slInput.value = '';
+        lastRiskUiSig = '';
+      }
       if (openPopover === 'sltp' && sltpTargetValue === 'preset') {
         dom.slInput.value = '';
         dom.tpInput.value = '';
@@ -1122,6 +1380,9 @@ export function createReplayTradingController(deps: ReplayTradingDeps): ReplayTr
     }
     const ready = mode === 'live' ? (visible && (deps.isTradingReady?.() ?? true)) : deps.chart.replay.state.active;
     const quotes = resolveCurrentQuotes();
+    if (symbolChanged && riskDom && riskModeOpen && quotes) {
+      prefillDefaultRiskSl('BUY', quotes);
+    }
     const liveTick = mode === 'live' ? (deps.getLiveTick?.(market.symbol) ?? null) : null;
 
     if (mode === 'live') {
@@ -1159,13 +1420,124 @@ export function createReplayTradingController(deps: ReplayTradingDeps): ReplayTr
     }
 
     const lotsStr = readLotsInput().toFixed(2);
+    const activeRisk = riskDom && riskModeOpen ? evaluateRiskState(quotes, snap) : null;
+    if (riskDom && activeRisk) {
+      const plan = activeRisk.planRes?.ok ? activeRisk.planRes.plan : null;
+      const commVal = snap.config.commissionPerLot;
+      const commTag = commVal % 1 === 0 ? commVal.toFixed(0) : commVal.toFixed(2);
+      const pipVal = plan?.pipValue1LotUsd ?? (quotes
+        ? Math.abs(
+            computeGrossPnlUsd(
+              'BUY',
+              1,
+              quotes.bid,
+              quotes.bid + quotes.spec.pipSize,
+              quotes.spec,
+              quotes.bid,
+              lookupRate,
+            ),
+          )
+        : 0);
+      const pipText = formatPipValueLabel(pipVal);
+      const riskUiSig = [
+        snap.balance,
+        commTag,
+        riskPrefs.includeCommission ? 1 : 0,
+        quotes?.spec.cleanSymbol ?? '',
+        quotes?.bid ?? '',
+        quotes?.ask ?? '',
+        pipText,
+        Number.isNaN(activeRisk.pct) ? 'NaN' : activeRisk.pct,
+        activeRisk.rr === null ? '' : Number.isNaN(activeRisk.rr) ? 'NaN' : activeRisk.rr,
+        activeRisk.sl === null ? '' : Number.isNaN(activeRisk.sl) ? 'NaN' : activeRisk.sl,
+        activeRisk.inputError ?? '',
+        plan
+          ? `ok:${plan.side}:${plan.lots}:${plan.sl}:${plan.tp ?? ''}:${plan.actualRiskUsd}:${plan.actualRiskPct}:${plan.slPips}:${plan.tpPips ?? ''}:${plan.tpGrossUsd ?? ''}:${plan.commissionUsd}:${plan.cappedAtMaxLots}`
+          : activeRisk.planRes && !activeRisk.planRes.ok
+            ? `err:${activeRisk.planRes.error}`
+            : 'none',
+      ].join('|');
+
+      if (riskUiSig !== lastRiskUiSig) {
+        lastRiskUiSig = riskUiSig;
+        if (quotes) {
+          riskDom.slInput.step = quotes.spec.point.toString();
+        }
+        riskDom.commBtn.setAttribute('aria-pressed', String(riskPrefs.includeCommission));
+        riskDom.commBtn.title = riskPrefs.includeCommission
+          ? `Commission included ($${commTag}/lot) — click to exclude`
+          : `Commission excluded ($${commTag}/lot) — click to include in risk sizing`;
+
+        if (plan) {
+          const digits = quotes!.spec.digits;
+          const commPart = commVal > 0 ? ` · Comm -$${plan.commissionUsd.toFixed(2)}` : '';
+          const tpPart =
+            plan.tp !== null && plan.rr !== null && plan.tpPips !== null && plan.tpGrossUsd !== null
+              ? ` · TP ${formatPrice(plan.tp, digits)} (+${plan.tpPips}p · ${formatUsdSigned(plan.tpGrossUsd)} · ${formatRatioLabel(plan.rr)})`
+              : '';
+          const capNote = plan.cappedAtMaxLots ? ' · capped at 100 lot max' : '';
+          const statusMsg = `${plan.side} · ${pipText} · Risk ${formatUsd(plan.actualRiskUsd)} (${plan.actualRiskPct.toFixed(2)}%) · SL ${formatPrice(plan.sl, digits)} (${plan.slPips}p)${commPart}${tpPart}${capNote}`;
+          riskDom.lotsOut.textContent = `${plan.lots.toFixed(2)} lot`;
+          riskDom.lotsOut.classList.remove('is-invalid');
+          riskDom.lotsOut.title = statusMsg;
+          riskDom.status.textContent = statusMsg;
+          riskDom.status.className = `rp-row rp-risk-status ${plan.cappedAtMaxLots ? 'is-warn' : plan.side === 'BUY' ? 'is-buy' : 'is-sell'}`;
+        } else {
+          riskDom.lotsOut.textContent = '-- lot';
+          riskDom.lotsOut.classList.add('is-invalid');
+          const errMsg = activeRisk.inputError ?? (activeRisk.planRes && !activeRisk.planRes.ok ? activeRisk.planRes.error : null);
+          if (errMsg) {
+            riskDom.lotsOut.title = errMsg;
+            riskDom.status.textContent = errMsg;
+            riskDom.status.className = 'rp-row rp-risk-status is-error';
+          } else if (!quotes) {
+            const msg = 'Click a candle on the chart first to start Replay.';
+            riskDom.lotsOut.title = msg;
+            riskDom.status.textContent = msg;
+            riskDom.status.className = 'rp-row rp-risk-status';
+          } else {
+            const targetUsd = Number.isFinite(activeRisk.pct) ? ` · Risk ${formatRiskPctBadge(activeRisk.pct)} = ${formatUsd(snap.balance * (activeRisk.pct / 100))}` : '';
+            const pipPart = pipText ? ` · ${pipText}` : '';
+            const msg = `Enter SL below Bid (BUY) or above Ask (SELL)${targetUsd}${pipPart}`;
+            riskDom.lotsOut.title = msg;
+            riskDom.status.textContent = msg;
+            riskDom.status.className = 'rp-row rp-risk-status';
+          }
+        }
+      }
+    }
+
     if (quotes && ready) {
       dom.bidPrice.textContent = formatPrice(quotes.bid, quotes.spec.digits);
       dom.askPrice.textContent = formatPrice(quotes.ask, quotes.spec.digits);
-      dom.sellBtn.disabled = false;
-      dom.buyBtn.disabled = false;
-      dom.sellBtn.title = `Place Market Sell (${lotsStr} lot) at Bid`;
-      dom.buyBtn.title = `Place Market Buy (${lotsStr} lot) at Ask`;
+      if (activeRisk) {
+        if (activeRisk.planRes?.ok) {
+          const { plan } = activeRisk.planRes;
+          const digits = quotes.spec.digits;
+          const tpTip =
+            plan.tp !== null && plan.rr !== null
+              ? ` · TP ${formatPrice(plan.tp, digits)} (${formatRatioLabel(plan.rr)})`
+              : '';
+          const riskSummary = `Risk ${formatRiskPctBadge(activeRisk.pct)} (${formatUsd(plan.actualRiskUsd)}): ${plan.side} ${plan.lots.toFixed(2)} lot · SL ${formatPrice(plan.sl, digits)}${tpTip}`;
+          dom.sellBtn.disabled = plan.side !== 'SELL';
+          dom.buyBtn.disabled = plan.side !== 'BUY';
+          dom.sellBtn.title =
+            plan.side === 'SELL' ? riskSummary : 'SL is below Bid (BUY setup). Click + or move SL above Ask to SELL.';
+          dom.buyBtn.title =
+            plan.side === 'BUY' ? riskSummary : 'SL is above Ask (SELL setup). Click − or move SL below Bid to BUY.';
+        } else {
+          const errMsg = activeRisk.inputError ?? (activeRisk.planRes && !activeRisk.planRes.ok ? activeRisk.planRes.error : 'Enter a Stop Loss price to calculate lot size.');
+          dom.sellBtn.disabled = true;
+          dom.buyBtn.disabled = true;
+          dom.sellBtn.title = errMsg;
+          dom.buyBtn.title = errMsg;
+        }
+      } else {
+        dom.sellBtn.disabled = false;
+        dom.buyBtn.disabled = false;
+        dom.sellBtn.title = `Place Market Sell (${lotsStr} lot) at Bid`;
+        dom.buyBtn.title = `Place Market Buy (${lotsStr} lot) at Ask`;
+      }
     } else {
       dom.bidPrice.textContent = quotes ? formatPrice(quotes.bid, quotes.spec.digits) : '--';
       dom.askPrice.textContent = quotes ? formatPrice(quotes.ask, quotes.spec.digits) : '--';
@@ -1211,6 +1583,50 @@ export function createReplayTradingController(deps: ReplayTradingDeps): ReplayTr
   // Button bindings
   dom.accountBtn.addEventListener('click', () => setPopover('account'));
   dom.accountClose.addEventListener('click', () => setPopover(null));
+  if (riskDom) {
+    const persistRiskInputs = () => {
+      const pct = parseRiskPctInput();
+      const rrRaw = riskDom.rrInput.value.trim();
+      const rrParsed = parseRrRatio(rrRaw);
+      if (Number.isFinite(pct)) riskPrefs.riskPct = pct;
+      if (!Number.isNaN(rrParsed)) riskPrefs.rrText = rrRaw;
+      saveRiskPrefs(riskPrefs);
+    };
+
+    riskDom.btn.addEventListener('click', () => {
+      setRiskMode(!riskModeOpen, true);
+    });
+    riskDom.pctInput.addEventListener('input', () => {
+      persistRiskInputs();
+      lastRiskUiSig = '';
+      syncUI();
+    });
+    riskDom.rrInput.addEventListener('input', () => {
+      persistRiskInputs();
+      lastRiskUiSig = '';
+      syncUI();
+    });
+    riskDom.slInput.addEventListener('input', () => {
+      lastRiskUiSig = '';
+      syncUI();
+    });
+    riskDom.slBuyBtn.addEventListener('click', () => {
+      prefillDefaultRiskSl('BUY');
+      syncUI();
+      riskDom.slInput.focus();
+    });
+    riskDom.slSellBtn.addEventListener('click', () => {
+      prefillDefaultRiskSl('SELL');
+      syncUI();
+      riskDom.slInput.focus();
+    });
+    riskDom.commBtn.addEventListener('click', () => {
+      riskPrefs.includeCommission = !riskPrefs.includeCommission;
+      saveRiskPrefs(riskPrefs);
+      lastRiskUiSig = '';
+      syncUI();
+    });
+  }
   dom.sltpBtn.addEventListener('click', () => {
     const snap = simulator.getSnapshot();
     const sym = normalizeBrokerSymbol(deps.getMarket().symbol);
@@ -1228,8 +1644,8 @@ export function createReplayTradingController(deps: ReplayTradingDeps): ReplayTr
   dom.tradesBtn.addEventListener('click', () => setPopover('trades'));
   dom.tradesClose.addEventListener('click', () => setPopover(null));
 
-  dom.sellBtn.addEventListener('click', () => placeOrder('SELL'));
-  dom.buyBtn.addEventListener('click', () => placeOrder('BUY'));
+  dom.sellBtn.addEventListener('click', () => (riskModeOpen ? placeRiskOrder('SELL') : placeOrder('SELL')));
+  dom.buyBtn.addEventListener('click', () => (riskModeOpen ? placeRiskOrder('BUY') : placeOrder('BUY')));
 
   dom.lotDecBtn.addEventListener('click', () => {
     const next = Math.max(0.01, roundCents(readLotsInput() - 0.01));
@@ -1599,6 +2015,12 @@ export function createReplayTradingController(deps: ReplayTradingDeps): ReplayTr
         });
       }
       if (!simNotifiedThisStep) {
+        if (riskDom && riskModeOpen && !riskDom.slInput.value.trim()) {
+          prefillDefaultRiskSl('BUY');
+        }
+        syncUI();
+      } else if (riskDom && riskModeOpen && !riskDom.slInput.value.trim()) {
+        prefillDefaultRiskSl('BUY');
         syncUI();
       }
     },
@@ -1656,6 +2078,11 @@ export function createReplayTradingController(deps: ReplayTradingDeps): ReplayTr
       if (mode !== 'replay') return;
       const market = deps.getMarket();
       lastKnownBarsByMarket.delete(marketKey(market.symbol, market.timeframe));
+      if (riskDom) {
+        riskDom.slInput.value = '';
+        if (riskModeOpen) setRiskMode(false);
+        else lastRiskUiSig = '';
+      }
       closePopovers();
       syncUI();
     },

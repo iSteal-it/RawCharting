@@ -22,14 +22,72 @@ Object.defineProperty(globalThis, 'localStorage', {
 });
 
 const rbs = await vite.ssrLoadModule('/src/replayBrokerSpecs.ts');
-const { ReplayAccountSimulator } = await vite.ssrLoadModule('/src/replaySimulator.ts');
+const { ReplayAccountSimulator, calculateRiskOrderPlan, parseRrRatio } = await vite.ssrLoadModule('/src/replaySimulator.ts');
 const jr = await vite.ssrLoadModule('/src/journalReview.ts');
 const { api } = await vite.ssrLoadModule('/src/api.ts');
 const { replayTimestamp, loadReplaySeries } = await vite.ssrLoadModule('/src/replayDate.ts');
 const { foldReplayPrefix, findReplayBar, candleWindow, createReplayFeed } =
   await vite.ssrLoadModule('/src/replayTickSource.ts');
-const { coalesceReplayTicks, maxUpdatesForInterval } =
+const { coalesceReplayTicks, maxUpdatesForInterval, createReplayClock } =
   await vite.ssrLoadModule('/src/replayClock.ts');
+
+test('a quiet hour cannot replace the paused price or erase the last wick', async () => {
+  const start = Date.UTC(2026, 0, 2, 8);
+  const saved = globalThis.fetch;
+  try {
+    globalThis.fetch = async url => {
+      const from = Number(new URL(url, 'http://localhost').searchParams.get('from_ms'));
+      return Response.json(from === start ? [[start, 103], [start+1000, 101]] : [[from, 110]]);
+    };
+    const feed = createReplayFeed(() => [{time:start,high:130,low:70,close:80}]);
+    const page = await feed.page('TEST','4h',{time:start, open:100},
+      {time:start+1000,price:NaN,ordinal:Infinity}, new AbortController().signal);
+    assert.equal(page.prefix.price, 101);
+    assert.equal(page.prefix.high, 103);
+    assert.equal(page.prefix.low, 100);
+    assert.equal(page.future[0].price, 110);
+  } finally { globalThis.fetch = saved; }
+});
+
+test('100x playback keeps intrabar quotes for open positions on a 4h chart', async () => {
+  const saved = { fetch:globalThis.fetch, window:globalThis.window, document:globalThis.document };
+  const start = Date.UTC(2026,0,2,8);
+  const bar = {time:start,open:100,high:105,low:90,close:101};
+  let run;
+  const stepped = Promise.withResolvers();
+  try {
+    globalThis.window = { setTimeout: cb => { run = cb; return 1; }, clearTimeout() {} };
+    globalThis.document = {hidden:true};
+    const prices = [100,91,100,103,104,101];
+    globalThis.fetch = async () => Response.json(prices.map((p,i) => [start+i*1000,p]));
+    const seen = [];
+    const replay = {
+      state: {active:true, nextTime:start},
+      setTicks() {},
+      stepUpdate() {
+        seen.push(...(clock.stepQuotes ?? [clock.point]).map(q => q.price));
+        clock.pause();
+        stepped.resolve();
+      },
+    };
+    const clock = createReplayClock({chart:{replay},market:()=>({symbol:'TEST',tf:'4h'}),
+      series:()=>undefined, lookup:()=>bar, interval:()=>10, hasActiveTrades:()=>true,
+      changed() {}, warn:stepped.reject });
+    clock.play();
+    run();
+    await stepped.promise;
+    assert.deepEqual(seen,[100,91]);
+  } finally { Object.assign(globalThis,saved); }
+});
+
+test('risk controls enforce the displayed minimum and reject rounded breakeven targets', () => {
+  const base = { balance:1e6, riskPct:1, sl:1.0991, rr:1, includeCommission:false,
+    commissionPerLot:8, spec:rbs.resolveHeuristicSpec('EURUSD',5), bid:1.1, ask:1.1001, lookupRate:()=>null };
+  assert.equal(calculateRiskOrderPlan({...base,riskPct:0.001}).ok,false);
+  assert.equal(calculateRiskOrderPlan({...base,riskPct:0.01}).ok,true);
+  assert.equal(calculateRiskOrderPlan({...base,rr:0.001}).ok,false);
+  assert.equal(calculateRiskOrderPlan({...base,sl:1.101,rr:0.001}).ok,false);
+});
 
 test('a paused clock survives repeated timeframe changes across a date boundary', () => {
   const time = Date.UTC(2026, 0, 2, 9, 1, 12);
@@ -380,4 +438,204 @@ test('replaySimulator processReplayQuotes batches thousands of ticks with single
   assert.equal(soClosed.length, 1);
   assert.equal(soClosed[0].reason, 'SO');
   assert.equal(soSim.getSnapshot().openPositions.length, 0);
+});
+
+test('parseRrRatio and calculateRiskOrderPlan compute exact lot sizes, commission handling, RR TP, and edge cases', () => {
+  // parseRrRatio accepts plain decimals, 1:X, and a:b ratios; blank => null; invalid => NaN
+  assert.equal(parseRrRatio(''), null);
+  assert.equal(parseRrRatio('   '), null);
+  assert.equal(parseRrRatio('1.5'), 1.5);
+  assert.equal(parseRrRatio('1:1.5'), 1.5);
+  assert.equal(parseRrRatio('1 : 2'), 2);
+  assert.equal(parseRrRatio('2:3'), 1.5);
+  assert.ok(Number.isNaN(parseRrRatio('0')));
+  assert.ok(Number.isNaN(parseRrRatio('-1.5')));
+  assert.ok(Number.isNaN(parseRrRatio('1:0')));
+  assert.ok(Number.isNaN(parseRrRatio('abc')));
+
+  const noRate = () => null;
+  const eurusd = rbs.resolveHeuristicSpec('EURUSD', 5);
+  const us30 = rbs.resolveHeuristicSpec('US30', 2);
+  const usdjpy = rbs.resolveHeuristicSpec('USDJPY', 3);
+
+  // EURUSD BUY with spread: bid 1.10000, ask 1.10010, SL 1.09910 (10 pips from ask), 1% of $1000 = $10, RR 1:1.5
+  const fxBuy = calculateRiskOrderPlan({
+    balance: 1000,
+    riskPct: 1,
+    sl: 1.0991,
+    rr: 1.5,
+    includeCommission: false,
+    commissionPerLot: 8,
+    spec: eurusd,
+    bid: 1.1,
+    ask: 1.1001,
+    lookupRate: noRate,
+  });
+  assert.equal(fxBuy.ok, true);
+  assert.equal(fxBuy.plan.side, 'BUY');
+  assert.equal(fxBuy.plan.lots, 0.1);
+  assert.equal(fxBuy.plan.tp, 1.1016);
+  assert.equal(fxBuy.plan.slPips, -10);
+  assert.equal(fxBuy.plan.tpPips, 15);
+  assert.equal(fxBuy.plan.slGrossUsd, -10);
+  assert.equal(fxBuy.plan.tpGrossUsd, 15);
+  assert.equal(fxBuy.plan.commissionUsd, 0.8);
+  assert.equal(fxBuy.plan.actualRiskUsd, 10);
+
+  // Including commission caps total SL + comm <= risk budget
+  const fxBuyComm = calculateRiskOrderPlan({
+    balance: 1000,
+    riskPct: 1,
+    sl: 1.0991,
+    rr: 1.5,
+    includeCommission: true,
+    commissionPerLot: 8,
+    spec: eurusd,
+    bid: 1.1,
+    ask: 1.1001,
+    lookupRate: noRate,
+  });
+  assert.equal(fxBuyComm.ok, true);
+  assert.equal(fxBuyComm.plan.lots, 0.09);
+  assert.equal(fxBuyComm.plan.actualRiskUsd, 9.72);
+  assert.ok(fxBuyComm.plan.actualRiskUsd <= fxBuyComm.plan.riskTargetUsd);
+
+  // EURUSD SELL: sl > ask => SELL at bid, TP below bid at 1:1.5
+  const fxSell = calculateRiskOrderPlan({
+    balance: 1000,
+    riskPct: 1,
+    sl: 1.101,
+    rr: 1.5,
+    includeCommission: false,
+    commissionPerLot: 0,
+    spec: eurusd,
+    bid: 1.1,
+    ask: 1.1001,
+    lookupRate: noRate,
+  });
+  assert.equal(fxSell.ok, true);
+  assert.equal(fxSell.plan.side, 'SELL');
+  assert.equal(fxSell.plan.lots, 0.1);
+  assert.equal(fxSell.plan.tp, 1.0985);
+  assert.equal(fxSell.plan.tpGrossUsd, 15);
+
+  // US30 index (contractSize = 1, quote = USD): floors 0.2019 -> 0.20 lots, TP at 1:1.5
+  const idxBuy = calculateRiskOrderPlan({
+    balance: 1043.3,
+    riskPct: 1,
+    sl: 44920,
+    rr: 1.5,
+    includeCommission: false,
+    commissionPerLot: 8,
+    spec: us30,
+    bid: 44963.66,
+    ask: 44971.66,
+    lookupRate: noRate,
+  });
+  assert.equal(idxBuy.ok, true);
+  assert.equal(idxBuy.plan.side, 'BUY');
+  assert.equal(idxBuy.plan.lots, 0.2);
+  assert.equal(idxBuy.plan.tp, 45049.15);
+  assert.equal(idxBuy.plan.slGrossUsd, -10.33);
+  assert.equal(idxBuy.plan.tpGrossUsd, 15.5);
+
+  // USDJPY non-USD quote currency conversion uses live price
+  const jpyBuy = calculateRiskOrderPlan({
+    balance: 1000,
+    riskPct: 1,
+    sl: 149.81,
+    rr: 2,
+    includeCommission: false,
+    commissionPerLot: 0,
+    spec: usdjpy,
+    bid: 150,
+    ask: 150.01,
+    lookupRate: noRate,
+  });
+  assert.equal(jpyBuy.ok, true);
+  assert.equal(jpyBuy.plan.lots, 0.07);
+  assert.equal(jpyBuy.plan.tp, 150.41);
+  assert.ok(jpyBuy.plan.actualRiskUsd <= 10);
+
+  // Cross-pair pip-to-dollar scaling: 10 pips on GBPAUD (AUDUSD = 0.625) = $6.25/pip/lot vs EURUSD $10/pip/lot
+  const gbpaud = rbs.resolveHeuristicSpec('GBPAUD', 5);
+  const audRate = (pair) => (pair === 'AUDUSD' ? 0.625 : null);
+  const gbpaudBuy = calculateRiskOrderPlan({
+    balance: 1000,
+    riskPct: 1,
+    sl: 1.9491,
+    rr: 1.5,
+    includeCommission: false,
+    commissionPerLot: 0,
+    spec: gbpaud,
+    bid: 1.95,
+    ask: 1.9501,
+    lookupRate: audRate,
+  });
+  assert.equal(gbpaudBuy.ok, true);
+  assert.equal(gbpaudBuy.plan.pipValue1LotUsd, 6.25);
+  assert.equal(fxBuy.plan.pipValue1LotUsd, 10);
+  assert.equal(gbpaudBuy.plan.lots, 0.16);
+  assert.ok(gbpaudBuy.plan.lots > fxBuy.plan.lots);
+  assert.equal(gbpaudBuy.plan.slGrossUsd, -10);
+  assert.equal(gbpaudBuy.plan.tp, 1.9516);
+  assert.equal(gbpaudBuy.plan.tpGrossUsd, 15);
+
+  // When live AUDUSD is absent, MT5 broker tick_value_usd takes precedence over hardcoded fallback table
+  const gbpaudBroker = rbs.resolveInstrumentSpec('GBPAUD', 5, {
+    digits: 5,
+    point: 0.00001,
+    tick_size: 0.00001,
+    tick_value_usd: 0.5, // AUDUSD = 0.50 -> $5.00/pip/lot, NOT fallback 0.65 ($6.50/pip/lot)
+    contract_size: 100000,
+    currency_base: 'GBP',
+    currency_profit: 'AUD',
+    currency_margin: 'GBP',
+    calc_mode: 0,
+  });
+  const gbpaudBrokerBuy = calculateRiskOrderPlan({
+    balance: 1000,
+    riskPct: 1,
+    sl: 1.9491,
+    rr: 1.5,
+    includeCommission: false,
+    commissionPerLot: 0,
+    spec: gbpaudBroker,
+    bid: 1.95,
+    ask: 1.9501,
+    lookupRate: noRate,
+  });
+  assert.equal(gbpaudBrokerBuy.ok, true);
+  assert.equal(gbpaudBrokerBuy.plan.pipValue1LotUsd, 5);
+  assert.equal(gbpaudBrokerBuy.plan.lots, 0.2);
+
+  // Edge cases: SL inside spread, risk too small for 0.01 min lot, max lot cap, negative SELL TP
+  const inSpread = calculateRiskOrderPlan({
+    balance: 1000, riskPct: 1, sl: 1.10005, rr: null, includeCommission: false,
+    commissionPerLot: 0, spec: eurusd, bid: 1.1, ask: 1.1001, lookupRate: noRate,
+  });
+  assert.equal(inSpread.ok, false);
+  assert.match(inSpread.error, /below Bid.*above Ask/);
+
+  const tooSmall = calculateRiskOrderPlan({
+    balance: 100, riskPct: 0.5, sl: 1.0901, rr: null, includeCommission: false,
+    commissionPerLot: 0, spec: eurusd, bid: 1.1, ask: 1.1001, lookupRate: noRate,
+  });
+  assert.equal(tooSmall.ok, false);
+  assert.match(tooSmall.error, /too small/);
+
+  const capped = calculateRiskOrderPlan({
+    balance: 1_000_000, riskPct: 50, sl: 1.0991, rr: null, includeCommission: false,
+    commissionPerLot: 0, spec: eurusd, bid: 1.1, ask: 1.1001, lookupRate: noRate,
+  });
+  assert.equal(capped.ok, true);
+  assert.equal(capped.plan.lots, 100);
+  assert.equal(capped.plan.cappedAtMaxLots, true);
+
+  const negTp = calculateRiskOrderPlan({
+    balance: 1000, riskPct: 1, sl: 1.8, rr: 3, includeCommission: false,
+    commissionPerLot: 0, spec: eurusd, bid: 1.1, ask: 1.1001, lookupRate: noRate,
+  });
+  assert.equal(negTp.ok, false);
+  assert.match(negTp.error, /positive price/);
 });

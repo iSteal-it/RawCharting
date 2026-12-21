@@ -943,3 +943,95 @@ test('profileStorage isolates keys by profile namespace and clears deleted serve
   b.profile.refreshReview('default', null, JSON.stringify({ stale: true }));
   assert.equal(data.has(b.profile.reviewKey('default')), false);
 });
+
+test('computeJournalAnalytics collapses shared Setup legs into one unit and bypasses SQLite summary', async () => {
+  const store = await vite.ssrLoadModule('/src/journalStore.ts');
+  const base = Date.UTC(2026, 11, 21, 10, 0, 0);
+  const min = 60_000;
+  const entry = (id, setup, pnl, rr, pips, status, openOff, closeOff) => store.normalizeJournalEntry({
+    id, setup, symbol: 'EURUSD', side: 'BUY', lots: 0.1, status,
+    entry_price: 1.08, sl_price: 1.078, exit_price: status === 'win' ? 1.084 : 1.0785,
+    pnl, rr, pips, pip_group: 'Forex',
+    open_time: base + openOff * min, close_time: base + closeOff * min, traded_at: base + closeOff * min,
+    source: 'manual',
+  });
+  const rows = [
+    entry('t1', 0, 40, 2.0, 40, 'win', 0, 60),
+    entry('t2', 1, 20, 1.0, 20, 'win', 120, 180),
+    entry('t3', 1, -15, -0.75, -15, 'loss', 150, 210),
+    entry('t4', 2, -20, -1.0, -20, 'loss', 300, 330),
+  ];
+
+  // With Setup hidden: 4 separate trades.
+  const perTrade = store.computeJournalAnalytics(rows, { hiddenFields: ['setup'], timeZone: 'UTC' });
+  assert.equal(perTrade.closedCount, 4);
+  assert.equal(perTrade.winCount, 2);
+  assert.equal(perTrade.lossCount, 2);
+  assert.equal(perTrade.winRatePct, 50);
+  assert.equal(perTrade.grossProfit, 60);
+  assert.equal(perTrade.grossLoss, 35);
+  assert.equal(perTrade.profitFactor, 1.71);
+  assert.equal(perTrade.maxDrawdown, 35);
+
+  // With Setup enabled: 3 Setup units, ignoring a stale per-row SQLite summary.
+  const fakeSqlSummary = { winCount: 2, lossCount: 2, breakevenCount: 0, netPnl: 25, grossProfit: 60, grossLoss: 35 };
+  const grouped = store.computeJournalAnalytics(rows, {
+    hiddenFields: [],
+    timeZone: 'UTC',
+    summary: fakeSqlSummary,
+  });
+  assert.equal(grouped.closedCount, 3);
+  assert.equal(grouped.totalEntries, 3);
+  assert.equal(grouped.winCount, 2);
+  assert.equal(grouped.lossCount, 1);
+  assert.equal(grouped.breakevenCount, 0);
+  assert.equal(grouped.winRatePct, 66.7);
+  assert.equal(grouped.netPnl, 25);
+  assert.equal(grouped.grossProfit, 45);
+  assert.equal(grouped.grossLoss, 20);
+  assert.equal(grouped.profitFactor, 2.25);
+  assert.equal(grouped.avgWin, 22.5);
+  assert.equal(grouped.avgLoss, -20);
+  assert.equal(grouped.payoffRatio, 1.13);
+  assert.equal(grouped.expectancyUsd, 8.33);
+  assert.equal(grouped.avgRR, 0.38);
+  assert.equal(grouped.expectancyR, 0.38);
+  assert.equal(grouped.maxDrawdown, 20);
+  assert.equal(grouped.recoveryFactor, 1.25);
+  assert.equal(grouped.maxWinStreak, 2);
+  assert.equal(grouped.maxLossStreak, 1);
+  assert.equal(grouped.currentStreak.count, 1);
+  assert.equal(grouped.currentStreak.type, 'loss');
+  assert.equal(grouped.avgHoldMs, 60 * min);
+  assert.equal(grouped.totalLots, 0.4);
+  assert.equal(grouped.avgLots, 0.13);
+  assert.equal(grouped.bySymbol[0].count, 3);
+  assert.equal(grouped.bySymbol[0].winRatePct, 66.7);
+  assert.equal(grouped.bySymbol[0].profitFactor, 2.25);
+  assert.equal(grouped.dailyBars[0].count, 3);
+  assert.equal(grouped.dailyBars[0].wins, 2);
+  assert.equal(grouped.dailyBars[0].pnl, 25);
+  assert.equal(grouped.equityCurve.length, 3);
+  assert.deepEqual(grouped.equityCurve.map((p) => p.cumPnl), [40, 45, 25]);
+  const csv = store.buildJournalCsvContent(rows, { hiddenFields: [], timeZone: 'UTC' }).csv;
+  assert.match(csv, /Timeframe,Setup,Direction/);
+
+  // What-If simulator treats a 2-leg Setup as 1 entry and 1 combined outcome when Setup is active.
+  const whatIf = await vite.ssrLoadModule('/src/journalWhatIf.ts');
+  const lossLegA = store.normalizeJournalEntry({
+    id: 'l1', setup: 1, symbol: 'GBPNZD', side: 'BUY', lots: 0.02, status: 'loss',
+    pnl: -2.15, open_time: base, close_time: base + 10 * min, traded_at: base + 10 * min, source: 'manual',
+  });
+  const lossLegB = store.normalizeJournalEntry({
+    id: 'l2', setup: 1, symbol: 'GBPNZD', side: 'BUY', lots: 0.02, status: 'loss',
+    pnl: -1.95, open_time: base + 5 * min, close_time: base + 10 * min, traded_at: base + 10 * min, source: 'manual',
+  });
+  const nextWin = store.normalizeJournalEntry({
+    id: 'w1', setup: 2, symbol: 'XAUUSD', side: 'SELL', lots: 0.02, status: 'win',
+    pnl: 7.66, open_time: base + 20 * min, close_time: base + 30 * min, traded_at: base + 30 * min, source: 'manual',
+  });
+  const perTradeSim = whatIf.simulate([lossLegA, lossLegB, nextWin], 'UTC', { losses: 2 }, false);
+  assert.equal(perTradeSim.kept.length, 2); // stopped before w1
+  const setupSim = whatIf.simulate([lossLegA, lossLegB, nextWin], 'UTC', { losses: 2 }, true);
+  assert.equal(setupSim.kept.length, 3); // Setup 1 counts as 1 loss, so w1 is kept
+});

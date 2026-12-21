@@ -207,6 +207,222 @@ export function evaluateTargetImpact(params: {
   };
 }
 
+export interface RiskOrderPlan {
+  side: OrderSide;
+  entryPrice: number;
+  sl: number;
+  tp: number | null;
+  rr: number | null;
+  lots: number;
+  cappedAtMaxLots: boolean;
+  riskTargetUsd: number;
+  slPips: number;
+  slGrossUsd: number;
+  commissionUsd: number;
+  actualRiskUsd: number;
+  actualRiskPct: number;
+  pipValue1LotUsd: number;
+  tpPips: number | null;
+  tpGrossUsd: number | null;
+}
+
+export type RiskOrderPlanResult =
+  | { ok: true; plan: RiskOrderPlan }
+  | { ok: false; error: string; side?: OrderSide };
+
+/**
+ * Parse a Reward:Risk string such as "1.5", "1:1.5", "1 : 2", or "2:3".
+ * Returns null when blank, positive reward multiplier when valid, or NaN when invalid.
+ */
+export function parseRrRatio(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const ratioMatch = /^(\d+(?:\.\d+)?)\s*:\s*(\d+(?:\.\d+)?)$/.exec(trimmed);
+  if (ratioMatch) {
+    const riskPart = Number(ratioMatch[1]);
+    const rewardPart = Number(ratioMatch[2]);
+    if (!Number.isFinite(riskPart) || !Number.isFinite(rewardPart) || riskPart <= 0 || rewardPart <= 0) {
+      return NaN;
+    }
+    const rr = rewardPart / riskPart;
+    return Number.isFinite(rr) && rr > 0 && rr <= 1000 ? rr : NaN;
+  }
+  const singleMatch = /^(\d+(?:\.\d+)?)$/.exec(trimmed);
+  if (!singleMatch) return NaN;
+  const val = Number(singleMatch[1]);
+  return Number.isFinite(val) && val > 0 && val <= 1000 ? val : NaN;
+}
+
+/**
+ * Compute lot size (floored to 0.01 lots so risk does not exceed target) and optional
+ * RR-based Take Profit from account balance, risk %, Stop Loss price, and live Bid/Ask.
+ * Side is inferred directly from SL relative to Bid/Ask: SL < Bid => BUY, SL > Ask => SELL.
+ */
+export function calculateRiskOrderPlan(params: {
+  balance: number;
+  riskPct: number;
+  sl: number;
+  rr: number | null;
+  includeCommission: boolean;
+  commissionPerLot: number;
+  spec: InstrumentSpec;
+  bid: number;
+  ask: number;
+  lookupRate: QuoteRateLookup;
+  minLots?: number;
+  maxLots?: number;
+}): RiskOrderPlanResult {
+  const {
+    balance,
+    riskPct,
+    sl: rawSl,
+    rr,
+    includeCommission,
+    commissionPerLot,
+    spec,
+    bid,
+    ask,
+    lookupRate,
+    minLots = 0.01,
+    maxLots = 100,
+  } = params;
+
+  if (!Number.isFinite(balance) || balance <= 0) {
+    return { ok: false, error: 'Account balance must be positive.' };
+  }
+  if (!Number.isFinite(riskPct) || riskPct < 0.01 || riskPct > 100) {
+    return { ok: false, error: 'Risk % must be between 0.01 and 100.' };
+  }
+  if (rr !== null && (!Number.isFinite(rr) || rr <= 0 || rr > 1000)) {
+    return { ok: false, error: 'Enter a valid RR ratio like 1.5 or 1:1.5.' };
+  }
+  if (!Number.isFinite(bid) || bid <= 0 || !Number.isFinite(ask) || ask < bid) {
+    return { ok: false, error: 'Waiting for valid market price.' };
+  }
+  if (!Number.isFinite(rawSl) || rawSl <= 0) {
+    return { ok: false, error: 'Enter a valid positive Stop Loss price.' };
+  }
+
+  const sl = roundToDigits(rawSl, spec.digits);
+  if (sl <= 0) {
+    return { ok: false, error: 'Stop Loss must be a positive price.' };
+  }
+
+  const eps = 1e-9;
+  let side: OrderSide;
+  if (sl < bid - eps) {
+    side = 'BUY';
+  } else if (sl > ask + eps) {
+    side = 'SELL';
+  } else {
+    return {
+      ok: false,
+      error: 'Stop Loss must be below Bid (BUY) or above Ask (SELL).',
+    };
+  }
+
+  const entryPrice = side === 'BUY' ? ask : bid;
+  const riskDistance = side === 'BUY' ? entryPrice - sl : sl - entryPrice;
+  if (!(riskDistance > 0)) {
+    return { ok: false, side, error: 'Stop Loss distance must be greater than zero.' };
+  }
+
+  let tp: number | null = null;
+  if (rr !== null) {
+    const rawTp = side === 'BUY' ? entryPrice + riskDistance * rr : entryPrice - riskDistance * rr;
+    if (!Number.isFinite(rawTp) || rawTp <= 0) {
+      return { ok: false, side, error: 'Calculated Take Profit must be a positive price.' };
+    }
+    tp = roundToDigits(rawTp, spec.digits);
+    if (side === 'BUY' ? tp <= entryPrice : tp >= entryPrice) {
+      return { ok: false, side, error: 'Increase RR. Take Profit rounds to the entry price.' };
+    }
+    const validStops = validateStopLevels({ side, bid, ask, sl, tp });
+    if (!validStops.ok) {
+      return { ok: false, side, error: validStops.message };
+    }
+  }
+
+  const lossPerLotGross = Math.abs(
+    computeGrossPnlUsd(side, 1, entryPrice, sl, spec, bid, lookupRate),
+  );
+  if (!Number.isFinite(lossPerLotGross) || lossPerLotGross <= 0) {
+    return { ok: false, side, error: 'Unable to calculate risk per lot for this symbol.' };
+  }
+  const pipValue1LotUsd = Math.abs(
+    computeGrossPnlUsd('BUY', 1, bid, bid + spec.pipSize, spec, bid, lookupRate),
+  );
+
+  const safeCommPerLot = Number.isFinite(commissionPerLot) && commissionPerLot > 0 ? commissionPerLot : 0;
+  const effectiveLossPerLot = lossPerLotGross + (includeCommission ? safeCommPerLot : 0);
+  const riskTargetUsd = balance * (riskPct / 100);
+  const rawLots = riskTargetUsd / effectiveLossPerLot;
+  const flooredLots = Math.floor(rawLots * 100 + 1e-9) / 100;
+
+  if (flooredLots < minLots) {
+    const minRiskUsd = roundCents(minLots * effectiveLossPerLot);
+    return {
+      ok: false,
+      side,
+      error: `Risk $${roundCents(riskTargetUsd).toFixed(2)} is too small for ${minLots.toFixed(2)} min lot (needs >= $${minRiskUsd.toFixed(2)}).`,
+    };
+  }
+
+  const cappedAtMaxLots = flooredLots > maxLots;
+  const lots = cappedAtMaxLots ? maxLots : flooredLots;
+  const slImpact = evaluateTargetImpact({
+    side,
+    lots,
+    entryPrice,
+    targetPrice: sl,
+    spec,
+    currentBid: bid,
+    lookupRate,
+  });
+  const commissionUsd = roundCents(lots * safeCommPerLot);
+  const slGrossUsd = slImpact.usd;
+  const actualRiskUsd = roundCents(Math.abs(slGrossUsd) + (includeCommission ? commissionUsd : 0));
+  const actualRiskPct = Math.round((actualRiskUsd / balance) * 10000) / 100;
+
+  let tpPips: number | null = null;
+  let tpGrossUsd: number | null = null;
+  if (tp !== null) {
+    const tpImpact = evaluateTargetImpact({
+      side,
+      lots,
+      entryPrice,
+      targetPrice: tp,
+      spec,
+      currentBid: bid,
+      lookupRate,
+    });
+    tpPips = tpImpact.pips;
+    tpGrossUsd = tpImpact.usd;
+  }
+
+  return {
+    ok: true,
+    plan: {
+      side,
+      entryPrice,
+      sl,
+      tp,
+      rr,
+      lots,
+      cappedAtMaxLots,
+      riskTargetUsd: roundCents(riskTargetUsd),
+      slPips: slImpact.pips,
+      slGrossUsd,
+      commissionUsd,
+      actualRiskUsd,
+      actualRiskPct,
+      pipValue1LotUsd: pipValue1LotUsd < 0.01 ? pipValue1LotUsd : roundCents(pipValue1LotUsd),
+      tpPips,
+      tpGrossUsd,
+    },
+  };
+}
+
 export class ReplayAccountSimulator {
   private readonly storageKey: string;
   private config: ReplaySimConfig;

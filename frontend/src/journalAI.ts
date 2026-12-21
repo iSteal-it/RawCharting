@@ -10,7 +10,7 @@ export function journalContext(store:JournalStore, scoped:JournalEntry[], analyt
   const account=settings.mt5_binding?.account_key || settings.last_account_key;
   const config=settings.accounts[account];
   const included=new Set(scoped.map(e=>e.id));
-  const columns=['source','symbol','side','timeframe','session','status','lots','traded_at','open_time','close_time',
+  const columns=['source','symbol','side','timeframe','setup','session','status','lots','traded_at','open_time','close_time',
     'entry_price','exit_price','sl_price','tp_price','pnl','gross_profit','commission','fee','swap','rr','pips',
     'pip_group','pip_size','account_currency','reason','rating','emotion','tags','custom_fields','title','todos_done','todos_total'] as const;
   const rows=store.getEntries().filter(e=>(!e.account_key || e.account_key===account) &&

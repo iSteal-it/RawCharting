@@ -68,7 +68,7 @@ function optionsFor(a: JournalAnalytics, currency: string, compact: boolean) {
   if (fields.rating !== false) cards.push({ id: 'rating', label: 'Execution Rating', stats: a.byRating, optional: true });
 
   const columns: Column[] = [
-    { id: 'count', label: 'Trades', width: 47, format: s => String(s.count) },
+    { id: 'count', label: fields.setup ? 'Setups' : 'Trades', width: 47, format: s => String(s.count) },
     { id: 'win', label: 'Win %', width: 46, format: s => s.winRatePct === null ? '—' : s.winRatePct.toFixed(0) + '%' },
   ];
   if (fields.pips !== false) columns.push({

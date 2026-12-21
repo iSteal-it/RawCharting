@@ -408,6 +408,113 @@ class StorageTests(unittest.TestCase):
                     asyncio.run(call)
                 self.assertEqual(ctx.exception.status_code, 404)
 
+    def test_setup_prebuilt_field_autonumber_validation_and_mt5_sync(self):
+        self.cfg.ensure_data_dirs()
+        s = self.store
+        s.bind_journal_terminal("default", "broker/terminal64.exe", "account")
+        # Legacy journal settings without builtin_fields_version keep Setup opt-in.
+        with s._db.transaction():
+            raw_settings = s._db.get("settings:default", {})
+            raw_settings.pop("builtin_fields_version", None)
+            raw_settings["hidden_builtin_fields"] = ["timeframe", "session", "pips", "emotion", "rating", "tags"]
+            s._db.put("settings:default", raw_settings)
+        self.assertIn("setup", s.get_journal_settings("default")["hidden_builtin_fields"])
+
+        e1 = s.save_journal_entry(dict(symbol="EURUSD", side="SELL", status="win", pnl=20, open_time=1000, close_time=2000, traded_at=2000))
+        e2 = s.save_journal_entry(dict(symbol="EURUSD", side="SELL", status="loss", pnl=-10, open_time=3000, close_time=4000, traded_at=4000))
+        e3 = s.save_journal_entry(dict(symbol="XAUUSD", side="BUY", status="win", pnl=50, open_time=5000, close_time=6000, traded_at=6000))
+
+        enabled = s.enable_journal_setup("default")
+        self.assertNotIn("setup", enabled["settings"]["hidden_builtin_fields"])
+        self.assertEqual(enabled["settings"]["builtin_fields_version"], 1)
+        self.assertEqual(enabled["updated"], 3)
+        by_id = {e["id"]: e for e in s.list_journal_entries("default")}
+        self.assertEqual([by_id[e1["id"]]["setup"], by_id[e2["id"]]["setup"], by_id[e3["id"]]["setup"]], [0, 1, 2])
+
+        # Same pair + direction can share a setup number (and cascades e3 from 2 -> 1).
+        e2_shared = s.save_journal_entry({**by_id[e2["id"]], "setup": 0})
+        self.assertEqual(e2_shared["setup"], 0)
+        self.assertEqual(e2_shared["setup_updates"], [{"id": e3["id"], "setup": 1, "updated_at": e2_shared["updated_at"]}])
+
+        # Different pair or direction cannot share setup 0.
+        with self.assertRaises(ValueError):
+            s.save_journal_entry({**by_id[e3["id"]], "setup": 0})
+        with self.assertRaises(ValueError):
+            s.save_journal_entry(dict(symbol="EURUSD", side="BUY", status="win", pnl=5, setup=0))
+
+        # New MT5 trades auto-number chronologically after prev + 1 (e1=0, e2=0, e3=1 -> 2, 3),
+        # and re-sync preserves manual setup edits.
+        trades = [
+            dict(source_trade_id="mt5:deal-20", symbol="GBPUSD", side="BUY", status="win", pnl=15, open_time=9000, close_time=10000, traded_at=10000),
+            dict(source_trade_id="mt5:deal-10", symbol="GBPUSD", side="BUY", status="win", pnl=10, open_time=7000, close_time=8000, traded_at=8000),
+        ]
+        s.bulk_sync_mt5_journal_entries("account", trades, terminal_path="broker/terminal64.exe")
+        mt5_rows = {e["source_trade_id"]: e for e in s.list_journal_entries("default") if e["source"] == "mt5"}
+        self.assertEqual(mt5_rows["mt5:deal-10"]["setup"], 2)
+        self.assertEqual(mt5_rows["mt5:deal-20"]["setup"], 3)
+
+        # Manually change deal-20 to share setup 2 with deal-10; re-sync must preserve it.
+        s.save_journal_entry({**mt5_rows["mt5:deal-20"], "setup": 2})
+        s.bulk_sync_mt5_journal_entries("account", trades, terminal_path="broker/terminal64.exe")
+        mt5_after = {e["source_trade_id"]: e for e in s.list_journal_entries("default") if e["source"] == "mt5"}
+        self.assertEqual(mt5_after["mt5:deal-20"]["setup"], 2)
+
+        # Undo: splitting e2 back from 0 -> 1 shifts later setups up (1->2, 2,2->3,3).
+        all_before = {e["id"]: e for e in s.list_journal_entries("default")}
+        undo_res = s.save_journal_entry({**all_before[e2["id"]], "setup": 1})
+        self.assertEqual(undo_res["setup"], 1)
+        self.assertEqual(len(undo_res["setup_updates"]), 3)
+        all_split = {e["id"]: e for e in s.list_journal_entries("default")}
+        self.assertEqual(all_split[e3["id"]]["setup"], 2)
+        mt5_split = {e["source_trade_id"]: e for e in all_split.values() if e["source"] == "mt5"}
+        self.assertEqual(mt5_split["mt5:deal-10"]["setup"], 3)
+        self.assertEqual(mt5_split["mt5:deal-20"]["setup"], 3)
+
+        # Cascade down again: changing e2 from 1 -> 0 shifts later setups (2->1, 3,3->2,2).
+        res = s.save_journal_entry({**all_split[e2["id"]], "setup": 0})
+        self.assertEqual(res["setup"], 0)
+        self.assertEqual(len(res["setup_updates"]), 3)
+        all_after = {e["id"]: e for e in s.list_journal_entries("default")}
+        self.assertEqual(all_after[e1["id"]]["setup"], 0)
+        self.assertEqual(all_after[e2["id"]]["setup"], 0)
+        self.assertEqual(all_after[e3["id"]]["setup"], 1)
+        mt5_shifted = {e["source_trade_id"]: e for e in all_after.values() if e["source"] == "mt5"}
+        self.assertEqual(mt5_shifted["mt5:deal-10"]["setup"], 2)
+        self.assertEqual(mt5_shifted["mt5:deal-20"]["setup"], 2)
+
+    def test_manual_breakeven_outcome_persists_across_mt5_sync(self):
+        self.cfg.ensure_data_dirs()
+        s = self.store
+        s.bind_journal_terminal("default", "broker/terminal64.exe", "account")
+        trades = [
+            dict(source_trade_id="mt5:deal-win", position_id=101, symbol="XAUUSD", side="SELL", status="win", pnl=0.48, open_time=1000, close_time=2000, traded_at=2000),
+            dict(source_trade_id="mt5:deal-loss", position_id=102, symbol="XAUUSD", side="SELL", status="loss", pnl=-0.10, open_time=3000, close_time=4000, traded_at=4000),
+            dict(source_trade_id="mt5:pos-103", position_id=103, symbol="EURUSD", side="BUY", status="open", pnl=0.05, open_time=5000, traded_at=5000),
+        ]
+        s.bulk_sync_mt5_journal_entries("account", trades, terminal_path="broker/terminal64.exe")
+        by_src = {e["source_trade_id"]: e for e in s.list_journal_entries("default")}
+
+        # Manually change both closed trades to breakeven.
+        w_saved = s.save_journal_entry({**by_src["mt5:deal-win"], "status": "breakeven"})
+        l_saved = s.save_journal_entry({**by_src["mt5:deal-loss"], "status": "breakeven"})
+        self.assertTrue(w_saved["status_edited"])
+        self.assertTrue(l_saved["status_edited"])
+        self.assertEqual(w_saved["status"], "breakeven")
+        self.assertEqual(l_saved["status"], "breakeven")
+
+        # Re-sync MT5 (and transition the open position to closed win).
+        trades_next = [
+            trades[0],
+            trades[1],
+            dict(source_trade_id="mt5:deal-103", position_id=103, symbol="EURUSD", side="BUY", status="win", pnl=2.5, open_time=5000, close_time=6000, traded_at=6000),
+        ]
+        s.bulk_sync_mt5_journal_entries("account", trades_next, terminal_path="broker/terminal64.exe")
+        after = {e["source_trade_id"]: e for e in s.list_journal_entries("default")}
+        self.assertEqual(after["mt5:deal-win"]["status"], "breakeven")
+        self.assertEqual(after["mt5:deal-loss"]["status"], "breakeven")
+        self.assertEqual(after["mt5:deal-103"]["status"], "win")
+        self.assertFalse(after["mt5:deal-103"]["status_edited"])
+
     def test_profile_namespaces_are_unique_and_exposed(self):
         import importlib
         import main

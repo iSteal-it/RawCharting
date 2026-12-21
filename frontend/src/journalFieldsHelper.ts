@@ -89,6 +89,7 @@ export interface BuiltinFieldInfo {
 
 const PREBUILT_FIELD_TYPE_HINTS: Record<string, string> = {
   timeframe: 'Text',
+  setup: '#',
   session: 'Dropdown',
   lots: '#',
   pips: '#',

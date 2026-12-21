@@ -81,6 +81,11 @@ import {
   formatJournalLots,
 } from './journalStore';
 import {
+  getNextSetupNumber,
+  parseSetupInput,
+  planSetupCascade,
+} from './journalSetup';
+import {
   applyDynamicPricePlaceholders,
   createCustomFieldsWidget,
   initBuiltinFieldsController,
@@ -235,6 +240,7 @@ function bootstrapJournalPage(): void {
 
     symbolInput: byId<HTMLInputElement>('jp-symbol-input'),
     tfInput: byId<HTMLInputElement>('jp-tf-input'),
+    setupInput: byId<HTMLInputElement>('jp-setup-input'),
     sideBuyBtn: byId<HTMLButtonElement>('jp-side-buy-btn'),
     sideSellBtn: byId<HTMLButtonElement>('jp-side-sell-btn'),
     outcomePills: byId<HTMLDivElement>('jp-outcome-pills'),
@@ -894,6 +900,8 @@ function bootstrapJournalPage(): void {
   }
 
   function renderTopKpis(analytics: JournalAnalytics, currency: string): void {
+    const countLabel = ui.topCount.previousElementSibling;
+    if (countLabel) countLabel.textContent = analytics.activeFields.setup ? 'Setups' : 'Trades';
     ui.topCount.textContent = String(analytics.totalEntries);
     ui.topWinrate.textContent =
       analytics.winRatePct !== null ? `${analytics.winRatePct.toFixed(1)}%` : '—';
@@ -993,6 +1001,7 @@ function bootstrapJournalPage(): void {
         e.title,
         e.symbol,
         !hiddenSet.has('timeframe') ? e.timeframe : '',
+        !hiddenSet.has('setup') && e.setup != null ? `setup ${e.setup} #${e.setup}` : '',
         !hiddenSet.has('emotion') ? e.emotion : '',
         !hiddenSet.has('session') ? e.session : '',
         e.reason,
@@ -1151,6 +1160,12 @@ function bootstrapJournalPage(): void {
 
       const chips = document.createElement('div');
       chips.className = 'jp-card-chips';
+      if (analytics.activeFields.setup && entry.setup !== null && entry.setup !== undefined) {
+        const st = document.createElement('span');
+        st.className = 'journal-mini-chip';
+        st.textContent = `Setup ${entry.setup}`;
+        chips.appendChild(st);
+      }
       const pips = analytics.activeFields.pips !== false ? entryEffectivePips(entry) : null;
       if (pips !== null) {
         const p = document.createElement('span');
@@ -1241,6 +1256,7 @@ function bootstrapJournalPage(): void {
     const stats = richEditor.getTodoStats();
     const { accountKey, currency } = getEffectiveAccountState();
     const { openTimeMs, closeTimeMs } = getEditorOpenCloseMs();
+    const parsedSetup = parseSetupInput(ui.setupInput.value);
     return {
       id: overrideId ?? activeEntryId ?? undefined,
       title: ui.titleInput.value.trim(),
@@ -1248,6 +1264,7 @@ function bootstrapJournalPage(): void {
       pip_rule: activePipRule,
       pip_manual: pipsManuallyEdited,
       timeframe: ui.tfInput.value.trim(),
+      setup: parsedSetup.valid ? parsedSetup.value : null,
       side: activeSide,
       status: activeStatus,
       session: ui.sessionInput.value,
@@ -1451,6 +1468,8 @@ function bootstrapJournalPage(): void {
       ui.titleInput.value = target.title || '';
       ui.symbolInput.value = target.symbol || '';
       ui.tfInput.value = target.timeframe || '';
+      ui.setupInput.value = target.setup !== null && target.setup !== undefined ? String(target.setup) : '';
+      ui.setupInput.setCustomValidity('');
       activeSide = target.side || '';
       activeStatus = target.status || 'planned';
       outcomeManuallySelected =
@@ -1532,7 +1551,35 @@ function bootstrapJournalPage(): void {
 
     const version=editVersion, jid=editorJournal;
     if(jid!==store.getActiveJournalId())return false;
-    const payload = collectPayload(activeEntryId || draftId);
+    const parsedSetup = parseSetupInput(ui.setupInput.value);
+    if (!parsedSetup.valid) {
+      const msg = 'Setup must be a non-negative whole number (0, 1, 2, ...).';
+      ui.setupInput.setCustomValidity(msg);
+      if (explicit) {
+        ui.setupInput.reportValidity();
+        showAppToast(msg, 'warn', 2600);
+      }
+      return false;
+    }
+    const targetId = activeEntryId || draftId;
+    const payload = collectPayload(targetId);
+    const existingRec = store.getEntry(targetId);
+    const setupHidden = (store.getSettings().hidden_builtin_fields ?? []).includes('setup');
+    const setupUnchanged = (parsedSetup.value ?? null) === (existingRec?.setup ?? null);
+    const setupPlan =
+      setupHidden && setupUnchanged
+        ? { ok: true as const, updates: [] }
+        : planSetupCascade(store.getEntries(), { ...payload, id: targetId }, parsedSetup.value);
+    if (!setupPlan.ok) {
+      ui.setupInput.setCustomValidity(setupPlan.message);
+      if (explicit) {
+        ui.setupInput.reportValidity();
+        showAppToast(setupPlan.message, 'warn', 3200);
+      }
+      return false;
+    }
+    ui.setupInput.setCustomValidity('');
+    const cascadeCount = setupPlan.updates.length;
     let saved:JournalEntry;
     try {
       saved = await store.saveEntry(payload, keepalive);
@@ -1563,7 +1610,13 @@ function bootstrapJournalPage(): void {
     if (!sameVersion) return false;
     if (explicit) {
       flashButtonConfirm(ui.saveBtn);
-      showAppToast('Journal entry saved', 'success', 1300);
+      showAppToast(
+        cascadeCount > 0
+          ? `Entry saved · updated ${cascadeCount} setup${cascadeCount === 1 ? '' : 's'} above`
+          : 'Journal entry saved',
+        'success',
+        1600,
+      );
     }
     return true;
   }
@@ -1584,9 +1637,11 @@ function bootstrapJournalPage(): void {
       if (!await saveActiveEntry()) return;
     }
     const { accountKey, currency } = getEffectiveAccountState();
+    const setupActive = !(store.getSettings().hidden_builtin_fields ?? []).includes('setup');
+    const defaultSetup = setupActive ? getNextSetupNumber(store.getEntries()) : null;
     store.setUiPrefs({ activeEntryId: null });
     loadEntryIntoWorkspace(
-      createBlankJournalDraft({ account_key: accountKey, account_currency: currency }),
+      createBlankJournalDraft({ account_key: accountKey, account_currency: currency, setup: defaultSetup }),
     );
     newEntryRequested=true;
     ui.titleInput.focus();
@@ -1605,6 +1660,9 @@ function bootstrapJournalPage(): void {
     payload.open_time = nowMs;
     payload.close_time = nowMs;
     payload.traded_at = nowMs;
+    if (!(store.getSettings().hidden_builtin_fields ?? []).includes('setup')) {
+      payload.setup = getNextSetupNumber(store.getEntries());
+    }
     const version=editVersion;
     const saved = await store.saveEntry(payload);
     if (editVersion!==version || editorJournal!==store.getActiveJournalId()) return;
@@ -1828,12 +1886,14 @@ function bootstrapJournalPage(): void {
 
     renderPerformanceScoreCard({ container: ui.scoreCard, analytics });
 
+    const unitWord = af.setup ? 'setup' : 'trade';
+    const unitPlural = (n: number) => `${n} ${unitWord}${n === 1 ? '' : 's'}`;
     const statCards: HTMLElement[] = [
       buildAnalyticsStatCard(
         'net',
         'Trading Net P&L',
         analytics.closedCount > 0 ? formatJournalPnl(analytics.netPnl, false, currency) : '—',
-        `${analytics.returnPct !== null ? `TWR Return ${analytics.returnPct > 0 ? '+' : ''}${analytics.returnPct.toFixed(2)}% · ` : ''}${analytics.closedCount} closed · ${analytics.openCount} open`,
+        `${analytics.returnPct !== null ? `TWR Return ${analytics.returnPct > 0 ? '+' : ''}${analytics.returnPct.toFixed(2)}% · ` : ''}${analytics.closedCount} closed${af.setup ? ' setups' : ''} · ${analytics.openCount} open`,
         analytics.netPnl > 0 ? 'pos' : analytics.netPnl < 0 ? 'neg' : '',
       ),
       buildAnalyticsStatCard(
@@ -1858,7 +1918,7 @@ function bootstrapJournalPage(): void {
         analytics.expectancyUsd !== null ? formatJournalPnl(analytics.expectancyUsd, false, currency) : '—',
         showRR
           ? `Expectancy R: ${analytics.expectancyR !== null ? `${analytics.expectancyR > 0 ? '+' : ''}${analytics.expectancyR.toFixed(2)}R` : '—'} · Avg R: ${analytics.avgRR !== null ? `${analytics.avgRR > 0 ? '+' : ''}${analytics.avgRR.toFixed(2)}R` : '—'}`
-          : `${analytics.closedCount} closed trade${analytics.closedCount === 1 ? '' : 's'}`,
+          : `${unitPlural(analytics.closedCount)} closed`,
         (analytics.expectancyUsd ?? 0) > 0 ? 'pos' : (analytics.expectancyUsd ?? 0) < 0 ? 'neg' : '',
       ),
     ];
@@ -2127,12 +2187,14 @@ function bootstrapJournalPage(): void {
     if (jid !== store.getActiveJournalId() || (c.source === 'mt5' && !liveStatus?.connected)) return;
     const { accountKey, currency } = getEffectiveAccountState();
     const version=editVersion;
-    const saved = await store.saveEntry(
-      candidateToJournalPayload(c, {
-        accountKey: c.source === 'mt5' ? accountKey : '',
-        accountCurrency: currency,
-      }),
-    );
+    const importPayload = candidateToJournalPayload(c, {
+      accountKey: c.source === 'mt5' ? accountKey : '',
+      accountCurrency: currency,
+    });
+    if (!(store.getSettings().hidden_builtin_fields ?? []).includes('setup')) {
+      importPayload.setup = getNextSetupNumber(store.getEntries());
+    }
+    const saved = await store.saveEntry(importPayload);
     if (jid!==store.getActiveJournalId() || version!==editVersion) return;
     closeImportModal();
     setView('journal');
@@ -2425,12 +2487,14 @@ function bootstrapJournalPage(): void {
   ui.sideBuyBtn.addEventListener('click', () => {
     activeSide = activeSide === 'BUY' ? '' : 'BUY';
     syncSideButtons();
+    syncSetupValidityHint();
     maybeAutoUpdateRRAndPips({ forceRR: !rrManuallyEdited, forcePips: !pipsManuallyEdited });
     markDirty();
   });
   ui.sideSellBtn.addEventListener('click', () => {
     activeSide = activeSide === 'SELL' ? '' : 'SELL';
     syncSideButtons();
+    syncSetupValidityHint();
     maybeAutoUpdateRRAndPips({ forceRR: !rrManuallyEdited, forcePips: !pipsManuallyEdited });
     markDirty();
   });
@@ -2485,6 +2549,62 @@ function bootstrapJournalPage(): void {
     customFieldsWidget.setFieldDefs(settings.custom_field_defs ?? []);
   }
 
+  function syncSetupValidityHint(): void {
+    if ((store.getSettings().hidden_builtin_fields ?? []).includes('setup')) {
+      ui.setupInput.setCustomValidity('');
+      return;
+    }
+    const parsed = parseSetupInput(ui.setupInput.value);
+    if (!parsed.valid) {
+      ui.setupInput.setCustomValidity('Setup must be a non-negative whole number (0, 1, 2, ...).');
+      return;
+    }
+    const targetId = activeEntryId || draftId;
+    const { openTimeMs, closeTimeMs } = getEditorOpenCloseMs();
+    const plan = planSetupCascade(
+      store.getEntries(),
+      {
+        id: targetId,
+        symbol: ui.symbolInput.value.trim(),
+        side: activeSide,
+        open_time: openTimeMs,
+        close_time: closeTimeMs,
+        traded_at: closeTimeMs ?? openTimeMs ?? Date.now(),
+        source_trade_id: activeSourceTradeId,
+      },
+      parsed.value,
+    );
+    ui.setupInput.setCustomValidity(plan.ok ? '' : plan.message);
+  }
+
+  function enableSetupAndNotify(restoreAll = false): void {
+    const activate = async () => {
+      if (isDirty && hasActiveContent()) {
+        await saveActiveEntry();
+      }
+      if (restoreAll) {
+        await store.saveFieldSettings({ hidden_builtin_fields: ['setup'] });
+      }
+      const count = await store.enableSetupField();
+      customFieldsWidget.refresh();
+      syncFieldSettingsUI();
+      const active = activeEntryId ? store.getEntry(activeEntryId) : null;
+      if (active && !isDirty) {
+        ui.setupInput.value = active.setup !== null && active.setup !== undefined ? String(active.setup) : '';
+      } else if (!activeEntryId && !ui.setupInput.value.trim()) {
+        ui.setupInput.value = String(getNextSetupNumber(store.getEntries()));
+      }
+      showAppToast(
+        count > 0
+          ? `Setup enabled · auto-numbered ${count} ${count === 1 ? 'entry' : 'entries'}`
+          : 'Setup field enabled',
+        'success',
+        1800,
+      );
+    };
+    void activate().catch(reportSaveFailure);
+  }
+
   const customFieldsWidget = createCustomFieldsWidget(ui.customFieldsWrap, {
     onChange: markDirty,
     onCardVisibility: (key, page, panel) => setFieldCardVisibility(store.getActiveJournalId(), key, page, panel),
@@ -2492,14 +2612,28 @@ function bootstrapJournalPage(): void {
       void store.saveFieldSettings({ custom_field_defs: defs });
     },
     getHiddenBuiltins: () => builtinFieldsCtrl?.getHiddenInfos() ?? [],
-    onRestoreBuiltin: (id) => builtinFieldsCtrl?.showField(id),
-    onRestoreAllBuiltins: () => builtinFieldsCtrl?.showAll(),
+    onRestoreBuiltin: (id) => {
+      if (id === 'setup') {
+        enableSetupAndNotify();
+        return;
+      }
+      builtinFieldsCtrl?.showField(id);
+    },
+    onRestoreAllBuiltins: () => {
+      const setupHidden = (store.getSettings().hidden_builtin_fields ?? []).includes('setup');
+      if (setupHidden) {
+        enableSetupAndNotify(true);
+        return;
+      }
+      builtinFieldsCtrl?.showAll();
+    },
   });
 
   const dirtyFields: HTMLElement[] = [
     ui.titleInput,
     ui.symbolInput,
     ui.tfInput,
+    ui.setupInput,
     ui.openTimeInput,
     ui.closeTimeInput,
     ui.sessionInput,
@@ -2524,12 +2658,15 @@ function bootstrapJournalPage(): void {
       } else if (field === ui.slInput) {
         rrManuallyEdited = false;
         maybeAutoUpdateRRAndPips({ forceRR: true });
+      } else if (field === ui.setupInput) {
+        syncSetupValidityHint();
       } else if (field === ui.symbolInput) {
         const recent = store.getEntries().find(e => e.symbol === ui.symbolInput.value.trim());
         activeDigits = recent?.digits ?? null;
         activePipRule = recent?.pip_rule;
         pipsManuallyEdited = false;
         maybeAutoUpdateRRAndPips({ forcePips: true });
+        syncSetupValidityHint();
       } else if (
         field === ui.entryInput ||
         field === ui.exitInput ||

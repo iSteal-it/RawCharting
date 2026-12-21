@@ -450,6 +450,7 @@ class JournalEntrySaveRequest(BaseModel):
     content_html: str = ""
     todos_total: int = 0
     todos_done: int = 0
+    setup: int | None = None
 
 
 class JournalSettingsRequest(BaseModel):
@@ -466,6 +467,11 @@ class JournalPipRequest(BaseModel):
     sizes: dict[str, float | None]
     overrides: dict[str, float]
     visible: bool
+
+
+class JournalSetupEnableRequest(BaseModel):
+    journal_id: str = Field(min_length=1)
+    known_revision: str | None = None
 
 
 class JournalTerminalRequest(BaseModel):
@@ -1056,6 +1062,16 @@ async def recalculate_pips(req: JournalPipRequest):
     try:
         return storage.recalculate_journal_pips(req.journal_id, req.sizes,
                                                 overrides=req.overrides, visible=req.visible)
+    except ValueError as exc:
+        raise _journal_value_error(exc)
+
+
+@app.post("/api/storage/journal/setup/enable")
+async def enable_journal_setup(req: JournalSetupEnableRequest):
+    if not req.journal_id.strip():
+        raise HTTPException(status_code=400, detail="Select a journal.")
+    try:
+        return storage.enable_journal_setup(req.journal_id, known_revision=req.known_revision)
     except ValueError as exc:
         raise _journal_value_error(exc)
 

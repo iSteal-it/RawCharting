@@ -54,7 +54,9 @@ export const reviewLabels = {
 };
 
 export function reviewStats(rows: Trade[], a: JournalAnalytics, goals: Review['goals']) {
-  const closed = rows.filter(e => ['win','loss','breakeven'].includes(e.status));
+  const closed = a.activeFields.setup
+    ? a.unitEntries
+    : rows.filter(e => ['win','loss','breakeven'].includes(e.status));
   const field = reviewValue;
   const rated = closed.filter(e => field(e,'Plan adherence'));
   const followed = rated.filter(e => field(e,'Plan adherence') === 'Followed plan');

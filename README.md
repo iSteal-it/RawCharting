@@ -1,4 +1,4 @@
-# RawCharting v1.4.2 — Free Minimalist TradingView Alternative with AI Copilot, Bar Replay, Trade Journal & MT5 Bridge
+# RawCharting v1.4.3 — Free Minimalist TradingView Alternative with AI Copilot, Bar Replay, Trade Journal & MT5 Bridge
 
 > **100% free, open-source, lightweight TradingView alternative for Windows — built for MetaTrader 5 (MT5) traders.** Includes live MT5 streaming & direct order execution, free candle & bar replay, backtesting & Live Demo simulator, AI chart analysis copilot, Pine Script v5/v6 indicators, multi-chart synced layouts, SQLite FTS5 Trade Journal & analytics, price alerts, rich chart notes, and live market news — with zero subscriptions or paywalls.
 
@@ -9,6 +9,7 @@
 ## Table of Contents
 
 - [Why Choose RawCharting?](#why-choose-rawcharting)
+- [What's New in v1.4.3](#whats-new-in-v143)
 - [What's New in v1.4.2](#whats-new-in-v142)
 - [What's New in v1.4.1](#whats-new-in-v141)
 - [What's New in v1.4.0](#whats-new-in-v140)
@@ -43,6 +44,13 @@ Most modern charting platforms gate essential workflows behind costly recurring 
 - **Local-First Privacy** — User data lives cleanly in `%LOCALAPPDATA%\RawCharting\profile\database\rawcharting.db` (SQLite WAL + FTS5 trigram search) with daily rolling backups and multi-profile browser storage isolation.
 
 ---
+
+## What's New in v1.4.3
+
+- **Trade Journal `Setup` Grouping**: Opt-in prebuilt system field (`+ Setup #`) that auto-numbers entries chronologically (`0, 1, 2, ...`), restricts shared setup numbers to the same pair and direction, cascades edits through later entries, and rolls grouped legs up into one single unit across analytics (lot-weighted pips, risk-weighted R-multiple, combined Net P&L/outcome/hold time, open-leg protection, and Breakdowns/Reviews/Compare/Playbooks/What-If).
+- **Manual Breakeven Outcome Lock**: Manual `Win` / `Loss` / `BE` overrides on closed trades now persist via a `status_edited` lock so background MT5 auto-sync won't revert them, and all-`BE` Setups stay marked `breakeven`.
+- **Replay Simulator Risk % & R:R Auto Lot Sizing**: Inline `Risk %` sizing bar in the Replay trade panel calculates exact lot sizes from balance, SL price, optional `1:RR` target, and optional commission toggle (`parseRrRatio` / `calculateRiskOrderPlan`).
+- **Replay Accuracy & Tick Safety**: Uses full intrabar quote sequences whenever trades are active so fast playback never skips SL/TP hits, freezes paused candles before looking ahead across quiet hours, removes static fallback assumptions from dynamic USD conversion checks, and optimizes date-preload bar counting.
 
 ## What's New in v1.4.2
 
@@ -233,7 +241,7 @@ All personal data stays cleanly separated from application code inside your Wind
 - **Creating a Local/Maintainer Release Package**:
   1. Update `"version"` in `version.json`, `frontend/package.json`, and `frontend/package-lock.json`.
   2. Run **`build_release.bat`** (or `build_release.bat --no-pause`) to compile `frontend/dist/` and package `release/RawCharting-v<version>-win64.zip` cleanly excluding `data/`, `config.json`, `backend/.venv/`, and `frontend/node_modules/`.
-  3. Attach the generated archive to a matching GitHub Release tag (e.g. `v1.4.2`).
+  3. Attach the generated archive to a matching GitHub Release tag (e.g. `v1.4.3`).
 
 ---
 

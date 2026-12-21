@@ -38,7 +38,8 @@ export function createJournalReport(store:JournalStore,tools:ReturnType<typeof i
     const end=start!==null && config?.end_mode==='custom' ? config.end_date_ms ?? null : null;
     // A start ticket can exclude some trades sharing its millisecond. SQL
     // includes every tie, so only use its totals when all ties survived.
-    const matches=summary && summary.account===accountKey && summary.start===start &&
+    const setupEnabled = !(settings.hidden_builtin_fields ?? []).includes('setup');
+    const matches=!setupEnabled && summary && summary.account===accountKey && summary.start===start &&
       summary.end===end && summary.totalEntries===scoped.length;
     const analytics=computeJournalAnalytics(scoped,{
       summary:matches ? summary : undefined,

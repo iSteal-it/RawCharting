@@ -1644,6 +1644,7 @@ CUSTOM_FIELD_TYPES = frozenset({"text", "number", "select", "boolean", "date", "
 REMOVABLE_BUILTIN_FIELDS = frozenset({
     "timeframe",
     "session",
+    "setup",
     "lots",
     "pips",
     "rr",
@@ -1651,7 +1652,169 @@ REMOVABLE_BUILTIN_FIELDS = frozenset({
     "rating",
     "tags",
 })
-DEFAULT_HIDDEN_BUILTIN_FIELDS = ("timeframe", "session", "pips", "emotion", "rating", "tags")
+DEFAULT_HIDDEN_BUILTIN_FIELDS = ("timeframe", "session", "setup", "pips", "emotion", "rating", "tags")
+BUILTIN_FIELDS_VERSION = 1
+
+
+def _sanitize_journal_setup(raw: Any) -> int | None:
+    if raw is None or raw == "" or isinstance(raw, bool):
+        return None
+    if isinstance(raw, float):
+        if not math.isfinite(raw) or not raw.is_integer() or raw < 0:
+            return None
+        return int(raw)
+    try:
+        val = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
+    return val if val >= 0 else None
+
+
+def _setup_sort_key(entry: dict[str, Any]) -> tuple[int, int, int, str, str]:
+    start = int(entry.get("open_time") or entry.get("traded_at") or entry.get("created_at") or 0)
+    traded = int(entry.get("traded_at") or entry.get("created_at") or 0)
+    stable = str(entry.get("source_trade_id") or "").strip() or str(entry.get("id") or "")
+    m = re.fullmatch(r"mt5:(?:deal|pos|bal)-(\d+)", stable, flags=re.IGNORECASE)
+    mt5_num = int(m.group(1)) if m else -1
+    return (start, traded, mt5_num, stable.lower(), str(entry.get("id") or ""))
+
+
+def _validate_journal_setup(candidate: dict[str, Any], existing_entries: list[dict[str, Any]]) -> None:
+    setup = _sanitize_journal_setup(candidate.get("setup"))
+    if setup is None:
+        return
+    cand_id = candidate.get("id")
+    cand_sym = str(candidate.get("symbol") or "").strip().upper()
+    cand_side = _normalize_journal_side(candidate.get("side"))
+    for other in existing_entries:
+        if other.get("id") == cand_id:
+            continue
+        if _sanitize_journal_setup(other.get("setup")) != setup:
+            continue
+        if not cand_sym or not cand_side:
+            raise ValueError(f"Set Symbol and Direction before sharing Setup {setup}.")
+        other_sym = str(other.get("symbol") or "").strip().upper()
+        other_side = _normalize_journal_side(other.get("side"))
+        if not other_sym or not other_side or other_sym != cand_sym or other_side != cand_side:
+            label = f"{str(other.get('symbol') or '').strip() or 'Unknown'} {other_side or '—'}"
+            raise ValueError(
+                f"Setup {setup} belongs to {label}. Only trades on the same pair and direction can share a Setup."
+            )
+
+
+def _plan_setup_cascade(
+    candidate: dict[str, Any],
+    existing_entries: list[dict[str, Any]],
+) -> list[tuple[dict[str, Any], int]]:
+    """Validate candidate's setup assignment and return cascaded (entry, new_setup) updates."""
+    new_setup = _sanitize_journal_setup(candidate.get("setup"))
+    if new_setup is None:
+        return []
+    cand_id = candidate.get("id")
+    prev_rec = next((e for e in existing_entries if e.get("id") == cand_id), None)
+    old_setup = _sanitize_journal_setup(prev_rec.get("setup")) if prev_rec else None
+    if old_setup == new_setup:
+        _validate_journal_setup(candidate, existing_entries)
+        return []
+
+    cand_sym = str(candidate.get("symbol") or "").strip().upper()
+    cand_side = _normalize_journal_side(candidate.get("side"))
+    ordered = sorted(
+        [*(e for e in existing_entries if e.get("id") != cand_id), candidate],
+        key=_setup_sort_key,
+    )
+    idx = next(i for i, e in enumerate(ordered) if e.get("id") == cand_id)
+
+    owners_before: dict[int, tuple[str, str, str]] = {}
+    prev_before: int | None = None
+    for i in range(idx):
+        e = ordered[i]
+        num = _sanitize_journal_setup(e.get("setup"))
+        if num is None:
+            continue
+        prev_before = num
+        if num not in owners_before:
+            sym = str(e.get("symbol") or "").strip().upper()
+            side = _normalize_journal_side(e.get("side"))
+            label = f"{str(e.get('symbol') or '').strip() or 'Unknown'} {side or '—'}"
+            owners_before[num] = (sym, side, label)
+
+    if new_setup in owners_before:
+        owner_sym, owner_side, owner_label = owners_before[new_setup]
+        if not cand_sym or not cand_side:
+            raise ValueError(f"Set Symbol and Direction before sharing Setup {new_setup}.")
+        if not owner_sym or not owner_side or owner_sym != cand_sym or owner_side != cand_side:
+            raise ValueError(
+                f"Setup {new_setup} belongs to {owner_label}. Only trades on the same pair and direction can share a Setup."
+            )
+
+    is_split_to_next = (
+        new_setup == prev_before + 1 if prev_before is not None else (old_setup is not None and new_setup == 0)
+    )
+    should_cascade = old_setup is not None and (new_setup < old_setup or is_split_to_next)
+    if not should_cascade:
+        _validate_journal_setup(candidate, existing_entries)
+        return []
+
+    fixed_occupied = set(owners_before.keys())
+    fixed_occupied.add(new_setup)
+    cursor = new_setup + 1
+    remap: dict[int, tuple[int, str, str]] = {}
+    updates: list[tuple[dict[str, Any], int]] = []
+
+    for i in range(idx + 1, len(ordered)):
+        e = ordered[i]
+        old_num = _sanitize_journal_setup(e.get("setup"))
+        if old_num is None:
+            continue
+        sym = str(e.get("symbol") or "").strip().upper()
+        side = _normalize_journal_side(e.get("side"))
+
+        earlier = owners_before.get(old_num)
+        if earlier and sym and side and earlier[0] == sym and earlier[1] == side:
+            continue
+
+        mapped = remap.get(old_num)
+        if mapped and sym and side and mapped[1] == sym and mapped[2] == side:
+            if mapped[0] != old_num:
+                updates.append((e, mapped[0]))
+            continue
+
+        while cursor in fixed_occupied:
+            cursor += 1
+        target = cursor
+        cursor += 1
+        fixed_occupied.add(target)
+        if old_num not in remap:
+            remap[old_num] = (target, sym, side)
+        if target != old_num:
+            updates.append((e, target))
+
+    return updates
+
+
+def _assign_missing_setups(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    ordered = sorted(entries, key=_setup_sort_key)
+    occupied: set[int] = set()
+    for e in ordered:
+        num = _sanitize_journal_setup(e.get("setup"))
+        if num is not None:
+            occupied.add(num)
+    changed: list[dict[str, Any]] = []
+    prev_setup: int | None = None
+    for e in ordered:
+        existing = _sanitize_journal_setup(e.get("setup"))
+        if existing is not None:
+            prev_setup = existing
+            continue
+        candidate = 0 if prev_setup is None else prev_setup + 1
+        while candidate in occupied:
+            candidate += 1
+        occupied.add(candidate)
+        prev_setup = candidate
+        e["setup"] = candidate
+        changed.append(e)
+    return changed
 
 
 def _sanitize_hidden_builtin_fields(raw: Any) -> list[str]:
@@ -1818,6 +1981,7 @@ def _normalize_journal_record(raw: dict[str, Any], entry_id: str) -> dict[str, A
         "rating": min(5, rating_raw),
         "tags": _sanitize_journal_tags(raw.get("tags")),
         "custom_fields": _sanitize_journal_custom_fields(raw.get("custom_fields")),
+        "setup": _sanitize_journal_setup(raw.get("setup")),
         "traded_at": traded_at,
         "source": _normalize_journal_source(raw.get("source")),
         "source_trade_id": str(raw.get("source_trade_id") or "").strip()[:64],
@@ -1827,6 +1991,7 @@ def _normalize_journal_record(raw: dict[str, Any], entry_id: str) -> dict[str, A
         "sl_edited": bool(raw.get("sl_edited")),
         "tp_edited": bool(raw.get("tp_edited")),
         "rr_edited": bool(raw.get("rr_edited")),
+        "status_edited": bool(raw.get("status_edited")),
         "created_at": created_at,
         "updated_at": updated_at,
     }
@@ -1985,6 +2150,7 @@ def create_journal(name: str, *, activate: bool = True) -> dict[str, Any]:
                 "last_account_key": "",
                 "accounts": {},
                 "hidden_builtin_fields": list(DEFAULT_HIDDEN_BUILTIN_FIELDS),
+                "builtin_fields_version": BUILTIN_FIELDS_VERSION,
                 "custom_field_defs": [],
                 "journal_timezone": "local",
             },
@@ -2027,6 +2193,7 @@ def restore_journal_copy(data: dict) -> dict:
         "mt5_binding": binding, "last_account_key": key, "pip_overrides": overrides,
         "accounts": {k: _normalize_account_config(v, k) for k, v in cfg.get("accounts", {}).items()},
         "hidden_builtin_fields": _sanitize_hidden_builtin_fields(cfg.get("hidden_builtin_fields", list(DEFAULT_HIDDEN_BUILTIN_FIELDS))),
+        "builtin_fields_version": int(cfg.get("builtin_fields_version") or 0),
         "custom_field_defs": _sanitize_custom_field_defs(cfg.get("custom_field_defs")),
         "journal_timezone": _sanitize_journal_timezone(cfg.get("journal_timezone")),
     }
@@ -2225,11 +2392,14 @@ def save_journal_entry(payload: dict[str, Any], *, journal_id: str | None = None
                     or payload.get("position_id") != prev_rec.get("position_id")):
                 raise ValueError("The edited position differs from the closed deal.")
             editable = ("title", "content_html", "tags", "custom_fields", "session", "timeframe",
-                        "todos_total", "todos_done", "rating", "emotion")
+                        "todos_total", "todos_done", "rating", "emotion", "setup")
             payload = {**prev_rec, **{key: payload[key] for key in editable if key in payload}}
         sl_edited = bool(prev_rec.get("sl_edited"))
         tp_edited = bool(prev_rec.get("tp_edited"))
         rr_edited = bool(prev_rec.get("rr_edited"))
+        status_edited = bool(prev_rec.get("status_edited"))
+        incoming_status = _normalize_journal_outcome(payload.get("status"))
+        prev_status = _normalize_journal_outcome(prev_rec.get("status")) if has_prev else ""
         if has_prev:
             if _opt_float(payload.get("sl_price")) != _opt_float(prev_rec.get("sl_price")):
                 sl_edited = True
@@ -2237,6 +2407,12 @@ def save_journal_entry(payload: dict[str, Any], *, journal_id: str | None = None
                 tp_edited = True
             if _opt_float(payload.get("rr")) != _opt_float(prev_rec.get("rr")) or sl_edited:
                 rr_edited = True
+            if (
+                prev_status in ("win", "loss", "breakeven")
+                and incoming_status in ("win", "loss", "breakeven")
+                and incoming_status != prev_status
+            ):
+                status_edited = True
         else:
             if _opt_float(payload.get("sl_price")) is not None:
                 sl_edited = True
@@ -2251,6 +2427,7 @@ def save_journal_entry(payload: dict[str, Any], *, journal_id: str | None = None
                 "sl_edited": sl_edited,
                 "tp_edited": tp_edited,
                 "rr_edited": rr_edited,
+                "status_edited": status_edited,
                 "created_at": created_at,
                 "updated_at": now_ms,
             },
@@ -2263,7 +2440,22 @@ def save_journal_entry(payload: dict[str, Any], *, journal_id: str | None = None
         ):
             _require_journal_terminal(get_journal_settings(jid), payload.get("terminal_path") or "",
                                       normalized["account_key"])
+        setup_enabled = "setup" not in get_journal_settings(jid)["hidden_builtin_fields"]
+        setup_changed = (
+            _sanitize_journal_setup(normalized.get("setup"))
+            != _sanitize_journal_setup(prev_rec.get("setup") if has_prev else None)
+        )
+        cascade_updates = (
+            _plan_setup_cascade(normalized, _db.trades(jid))
+            if (setup_enabled or setup_changed)
+            else []
+        )
         _db.save_trade(jid, normalized)
+        setup_updates: list[dict[str, Any]] = []
+        for rec, next_setup in cascade_updates:
+            updated_rec = {**rec, "setup": next_setup, "updated_at": now_ms}
+            _db.save_trade(jid, updated_rec)
+            setup_updates.append({"id": updated_rec["id"], "setup": next_setup, "updated_at": now_ms})
         _touch_journal_updated(jid, now_ms)
 
         removed_snaps = (
@@ -2271,7 +2463,9 @@ def save_journal_entry(payload: dict[str, Any], *, journal_id: str | None = None
             - _extract_snapshot_filenames(normalized["content_html"], _JOURNAL_SNAPSHOT_SRC_RE)
         )
         _prune_unused_snapshots(removed_snaps, journal=True)
-        return normalized
+        if setup_updates:
+            return {**normalized, "setup_updates": setup_updates}
+        return {**normalized, "setup_updates": []}
 
 
 def delete_journal_entry(entry_id: str, *, journal_id: str | None = None) -> bool:
@@ -2407,6 +2601,7 @@ def get_journal_settings(journal_id: str | None = None) -> dict[str, Any]:
                 "last_account_key": "",
                 "accounts": {},
                 "hidden_builtin_fields": list(DEFAULT_HIDDEN_BUILTIN_FIELDS),
+                "builtin_fields_version": BUILTIN_FIELDS_VERSION,
                 "custom_field_defs": [],
                 "journal_timezone": "local",
             },
@@ -2424,12 +2619,18 @@ def get_journal_settings(journal_id: str | None = None) -> dict[str, Any]:
             if "hidden_builtin_fields" in raw
             else list(DEFAULT_HIDDEN_BUILTIN_FIELDS)
         )
+        raw_ver = int(raw.get("builtin_fields_version") or 0)
+        hidden = _sanitize_hidden_builtin_fields(raw_hidden)
+        # Keep the new Setup prebuilt field opt-in for journals saved before it existed.
+        if raw_ver < BUILTIN_FIELDS_VERSION and "setup" not in hidden:
+            hidden.append("setup")
         return {
             "mt5_binding": raw.get("mt5_binding"),
             "pip_overrides": raw.get("pip_overrides", {}),
             "last_account_key": str(raw.get("last_account_key") or "").strip()[:160],
             "accounts": accounts,
-            "hidden_builtin_fields": _sanitize_hidden_builtin_fields(raw_hidden),
+            "hidden_builtin_fields": hidden,
+            "builtin_fields_version": raw_ver,
             "custom_field_defs": _sanitize_custom_field_defs(raw.get("custom_field_defs")),
             "journal_timezone": _sanitize_journal_timezone(raw.get("journal_timezone")),
         }
@@ -2468,6 +2669,11 @@ def save_journal_settings(
             if hidden_builtin_fields is not None
             else current["hidden_builtin_fields"]
         )
+        next_ver = (
+            BUILTIN_FIELDS_VERSION
+            if hidden_builtin_fields is not None
+            else current.get("builtin_fields_version", 0)
+        )
         next_defs = (
             _sanitize_custom_field_defs(custom_field_defs)
             if custom_field_defs is not None
@@ -2484,11 +2690,49 @@ def save_journal_settings(
             "last_account_key": next_last,
             "accounts": accounts,
             "hidden_builtin_fields": next_hidden,
+            "builtin_fields_version": next_ver,
             "custom_field_defs": next_defs,
             "journal_timezone": next_tz,
         }
         _db.put("settings:" + jid, payload)
         return payload
+
+
+def enable_journal_setup(journal_id: str, *, known_revision: str | None = None) -> dict[str, Any]:
+    """Unhide the Setup prebuilt field and chronologically auto-number any unnumbered entries."""
+    with _lock, _db.transaction():
+        jid = _resolve_journal_id(journal_id)
+        settings = get_journal_settings(jid)
+        next_hidden = [k for k in settings["hidden_builtin_fields"] if k != "setup"]
+        raw_settings = _db.get("settings:" + jid, {})
+        if not isinstance(raw_settings, dict):
+            raw_settings = {}
+        raw_settings["hidden_builtin_fields"] = next_hidden
+        raw_settings["builtin_fields_version"] = BUILTIN_FIELDS_VERSION
+        _db.put("settings:" + jid, raw_settings)
+        updated_settings = get_journal_settings(jid)
+
+        now_ms = int(time.time() * 1000)
+        all_entries = _db.trades(jid)
+        changed = _assign_missing_setups(all_entries)
+        for rec in changed:
+            rec["updated_at"] = now_ms
+            _db.save_trade(jid, rec)
+        if changed:
+            _touch_journal_updated(jid, now_ms)
+
+        report = _dashboard_snapshot(jid)
+        unchanged = not changed and report["revision"] == known_revision
+        entries = [] if unchanged else sorted(
+            all_entries, key=lambda e: (e["traded_at"], e["updated_at"]), reverse=True
+        )
+        return {
+            **report,
+            "settings": updated_settings,
+            "entries": entries,
+            "unchanged": unchanged,
+            "updated": len(changed),
+        }
 
 
 def recalculate_journal_pips(journal_id: str, sizes: dict[str, float | None], *,
@@ -2563,7 +2807,7 @@ def _has_user_journal_annotations(entry: dict[str, Any]) -> bool:
         return True
     if any(tag != "MT5" for tag in entry.get("tags", [])):
         return True
-    if entry.get("sl_edited") or entry.get("tp_edited") or entry.get("rr_edited"):
+    if entry.get("sl_edited") or entry.get("tp_edited") or entry.get("rr_edited") or entry.get("status_edited"):
         return True
     html = str(entry.get("content_html") or "").strip()
     if html and not re.fullmatch(r"<p><strong>Synced from MT5</strong> \([^<>]*\)</p>", html):
@@ -2621,10 +2865,13 @@ def bulk_sync_mt5_journal_entries(
         created_count = 0
         updated_count = 0
         transitioned_open_ids: set[str] = set()
+        setup_enabled = "setup" not in get_journal_settings(jid)["hidden_builtin_fields"]
 
-        for raw_tr in trades:
-            if not isinstance(raw_tr, dict):
-                continue
+        ordered_incoming = sorted(
+            (tr for tr in trades if isinstance(tr, dict)),
+            key=_setup_sort_key,
+        )
+        for raw_tr in ordered_incoming:
             src_id = str(raw_tr.get("source_trade_id") or "").strip()[:64]
             if not src_id:
                 continue
@@ -2649,7 +2896,6 @@ def bulk_sync_mt5_journal_entries(
                 for fld in (
                     "symbol",
                     "side",
-                    "status",
                     "lots",
                     "entry_price",
                     "exit_price",
@@ -2669,13 +2915,23 @@ def bulk_sync_mt5_journal_entries(
                     if fld in raw_tr:
                         merged[fld] = raw_tr[fld]
 
+                was_open = existing.get("status") == "open"
+                incoming_status = _normalize_journal_outcome(raw_tr.get("status"))
+                status_user_locked = bool(existing.get("status_edited"))
+                if "status" in raw_tr:
+                    if was_open or incoming_status == "open":
+                        merged["status"] = raw_tr["status"]
+                        if was_open and incoming_status != "open":
+                            merged["status_edited"] = False
+                    elif not status_user_locked:
+                        merged["status"] = raw_tr["status"]
+
                 if not merged.get("pip_manual"):
                     merged["pips"] = raw_tr.get("pips")
                 if raw_tr.get("pip_rule"):
                     merged["pip_rule"] = raw_tr["pip_rule"]
 
                 # Fill optional fields unless user explicitly edited them; mirror open-position clearings too.
-                was_open = existing.get("status") == "open"
                 is_now_open = str(merged.get("status") or "").lower() == "open"
                 sl_user_locked = bool(merged.get("sl_edited"))
                 tp_user_locked = bool(merged.get("tp_edited"))
@@ -2741,17 +2997,30 @@ def bulk_sync_mt5_journal_entries(
                     updated_count += 1
             else:
                 new_id = uuid.uuid4().hex[:12]
-                normalized = _normalize_journal_record(
-                    {
-                        **raw_tr,
-                        "account_key": clean_acct,
-                        "source": "mt5",
-                        "source_trade_id": src_id,
-                        "created_at": now_ms,
-                        "updated_at": now_ms,
-                    },
-                    new_id,
-                )
+                new_raw = {
+                    **raw_tr,
+                    "account_key": clean_acct,
+                    "source": "mt5",
+                    "source_trade_id": src_id,
+                    "created_at": now_ms,
+                    "updated_at": now_ms,
+                }
+                if setup_enabled and _sanitize_journal_setup(new_raw.get("setup")) is None:
+                    existing_ordered = sorted(by_id.values(), key=_setup_sort_key)
+                    occupied = {
+                        n for e in existing_ordered
+                        if (n := _sanitize_journal_setup(e.get("setup"))) is not None
+                    }
+                    prev_setup = None
+                    for e in existing_ordered:
+                        n = _sanitize_journal_setup(e.get("setup"))
+                        if n is not None:
+                            prev_setup = n
+                    candidate = 0 if prev_setup is None else prev_setup + 1
+                    while candidate in occupied:
+                        candidate += 1
+                    new_raw["setup"] = candidate
+                normalized = _normalize_journal_record(new_raw, new_id)
                 _db.save_trade(jid, normalized)
                 by_id[new_id] = normalized
                 by_source_id[src_id] = normalized

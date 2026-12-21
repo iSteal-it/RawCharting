@@ -340,6 +340,64 @@ try {
   await click('replay-play-btn');
   await click('replay-exit-btn');
 
+  // ---- Scenario 7: Inline Risk % replaces lot box + SL/TP, prefills -10p/+10p SL, 1:1.5 RR auto TP ----
+  useTickMode = true;
+  denseTickMode = false;
+  await click('replay-toggle-btn');
+  await field('replay-date').fill('2026-01-02');
+  await field('replay-time').fill('09:00');
+  await click('replay-go');
+  await field('replay-cursor-info').waitFor();
+  // Configure 0 spread manually so exact BUY entry = 1.10020 and -10p SL = 1.09920
+  await click('rp-account-btn');
+  await field('rp-cfg-live-specs').uncheck();
+  await field('rp-cfg-spread').fill('0');
+  await field('rp-cfg-commission').fill('0');
+  await click('rp-cfg-apply-btn');
+  const balText = await field('rp-bal-text').innerText();
+  const balNum = Number(balText.replace(/[$,]/g, ''));
+  await click('rp-risk-btn');
+  // Inline mode replaces rp-lot-box and rp-sltp-btn with rp-risk-inline (no popup window)
+  assert.equal(await field('rp-lot-box').isHidden(), true);
+  assert.equal(await field('rp-sltp-btn').isHidden(), true);
+  assert.equal(await field('rp-risk-inline').isVisible(), true);
+  assert.equal(await field('rp-risk-status').isVisible(), true);
+  // SL auto-prefilled at Bid - 10 pips (1.09920), and + jumps to Ask + 10 pips (1.10120)
+  assert.equal(await field('rp-risk-sl-input').inputValue(), '1.09920');
+  await click('rp-risk-sl-sell-btn');
+  assert.equal(await field('rp-risk-sl-input').inputValue(), '1.10120');
+  assert.equal(await field('rp-buy-btn').isDisabled(), true);
+  assert.equal(await field('rp-sell-btn').isDisabled(), false);
+  await click('rp-risk-sl-buy-btn');
+  assert.equal(await field('rp-risk-sl-input').inputValue(), '1.09920');
+  await field('rp-risk-pct-input').fill('1');
+  await field('rp-risk-rr-input').fill('1:1.5');
+  const expectedLots = (Math.floor(((balNum * 0.01) / 100) * 100 + 1e-9) / 100).toFixed(2);
+  await page.waitForFunction(
+    val => document.getElementById('rp-risk-lots-out')?.innerText === `${val} lot`,
+    expectedLots,
+  );
+  assert.match(await field('rp-risk-status').innerText(), /\$10\.00\/pip\/lot/);
+  assert.match(await field('rp-risk-status').innerText(), /TP 1\.10170/);
+  assert.equal(await field('rp-sell-btn').isDisabled(), true);
+  assert.equal(await field('rp-buy-btn').isDisabled(), false);
+  // Clicking main bar BUY places auto-sized order with exact SL & 1:1.5 TP
+  await click('rp-buy-btn');
+  await click('rp-trades-btn');
+  await click('rp-tab-open');
+  const cardText = await page.locator('#rp-trades-list .rp-trade-card').first().innerText();
+  assert.ok(cardText.includes(`${expectedLots} lot`), `Expected ${expectedLots} lot, got: ${cardText}`);
+  assert.ok(cardText.includes('SL: 1.09920'), `Expected SL 1.09920, got: ${cardText}`);
+  assert.ok(cardText.includes('TP: 1.10170'), `Expected TP 1.10170, got: ${cardText}`);
+  // Toggling Risk % off restores manual lot box and SL/TP button cleanly
+  await click('rp-risk-btn');
+  assert.equal(await field('rp-lot-box').isVisible(), true);
+  assert.equal(await field('rp-sltp-btn').isVisible(), true);
+  assert.equal(await field('rp-risk-inline').isHidden(), true);
+  assert.equal(await field('rp-sell-btn').isDisabled(), false);
+  assert.equal(await field('rp-buy-btn').isDisabled(), false);
+  await click('replay-exit-btn');
+
   assert.deepEqual(errors, []);
   console.log('All replay browser scenarios passed cleanly.');
 } finally {

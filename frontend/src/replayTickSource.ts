@@ -105,17 +105,19 @@ export interface ReplayPageOptions {
 
 export function candleWindow(time: number, tf: string) {
   const duration = timeframeToMs(tf);
-  const date = new Date(time);
   const monthMatch = /^(\d*)M$/.exec(tf);
-  const next = monthMatch
-    ? Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + Number(monthMatch[1] || 1), 1)
-    : time + duration;
+  let next = time + duration;
+  if (monthMatch) {
+    const date = new Date(time);
+    next = Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + Number(monthMatch[1] || 1), 1);
+  }
   // MT5 intraday bars are UTC instants. Daily and larger bars carry server date labels.
   const utc = (t: number) => duration >= 86400000 ? t - brokerOffsetAt(t) : t;
   return { start: utc(time), end: utc(next) };
 }
 
 export function findReplayBar(bars: OHLCV[], tf: string, time: number) {
+  if (timeframeToMs(tf) < 86400000) return bars[lowerBound(bars, time + 1) - 1];
   let lo = 0, hi = bars.length;
   while (lo < hi) {
     const mid = (lo + hi) >>> 1;
@@ -125,7 +127,7 @@ export function findReplayBar(bars: OHLCV[], tf: string, time: number) {
   return bars[lo - 1];
 }
 
-function lowerBound(bars: OHLCV[], time: number) {
+function lowerBound(bars: readonly { time: number }[], time: number) {
   let lo = 0, hi = bars.length;
   while (lo < hi) {
     const mid = (lo + hi) >>> 1;
@@ -206,10 +208,7 @@ export function createReplayFeed(getSeries: (symbol: string, tf: string) => OHLC
   }
 
   async function quotes(symbol: string, start: number, end: number, signal: AbortSignal) {
-    let rawTicks: TimedTick[];
-    if (cached?.symbol === symbol && cached.start <= start && cached.end >= end) {
-      rawTicks = cached.ticks.filter(t => t.time >= start && t.time < end);
-    } else {
+    if (!cached || cached.symbol !== symbol || cached.start > start || cached.end < end) {
       const fetchEnd = Math.max(end, start + 3_600_000);
       const params = new URLSearchParams({ symbol, from_ms: String(start), to_ms: String(fetchEnd) });
       const rows = await jsonFetch<[number,number][]>('/api/replay/ticks?' + params, { signal })
@@ -221,8 +220,9 @@ export function createReplayFeed(getSeries: (symbol: string, tf: string) => OHLC
         all.push({ time, price, volume: 1, ordinal: last?.time === time ? last.ordinal + 1 : 0 });
       }
       cached = { symbol, start, end: fetchEnd, ticks: all };
-      rawTicks = all.filter(t => t.time >= start && t.time < end);
     }
+    const all = cached.ticks;
+    const rawTicks = all.slice(lowerBound(all, start), lowerBound(all, end));
     // Older terminals may only have historical minute bars. Use the same
     // deterministic minute path on every timeframe in that case.
     if (!rawTicks.length) {
@@ -269,41 +269,38 @@ export function createReplayFeed(getSeries: (symbol: string, tf: string) => OHLC
       if (opts?.fast && !point && end - from > 3_600_000) {
         const fastTicks = await fastSpanTicks(symbol, from, end, signal);
         if (fastTicks.length > 0) {
-          return { prefix: null, future: fastTicks, until: end, end, estimated: false };
+          return { prefix: null, future: fastTicks, until: end, end, estimated: false, aggregated: true };
         }
       }
       let until = Math.min(end, from + 3600000);
-      let ticks = await quotes(symbol, from, until, signal);
+      const ticks = await quotes(symbol, from, until, signal);
+      // Freeze the visible candle before looking ahead for the next trading session.
+      // A later page must never supply the price or wick at the paused instant.
+      let prefix: TimedTick | null = null;
+      if (point) {
+        const earlier = await minutes(symbol, start, from, signal);
+        const observed = Number.isFinite(point.price) ? point : {
+          ...point, price: ticks[lowerBound(ticks, point.time + 1) - 1]?.price ??
+            earlier[earlier.length - 1]?.close ?? bar.open,
+        };
+        prefix = foldReplayPrefix(bar.open, earlier, ticks, observed);
+      }
       let future = point ? ticks.filter(t => t.time > point.time ||
         (t.time === point.time && t.ordinal > point.ordinal)) : ticks;
       if (opts?.fast && point && end - until > 3_600_000 && !future.length) {
         const fastTicks = await fastSpanTicks(symbol, until, end, signal);
         if (fastTicks.length > 0) {
-          const earlier = await minutes(symbol, start, until, signal);
-          const observed = !Number.isFinite(point.price)
-            ? { ...point, price: ticks.filter(t => t.time <= point.time).pop()?.price ??
-                earlier[earlier.length - 1]?.close ?? bar.open }
-            : point;
-          const prefix = foldReplayPrefix(bar.open, earlier, ticks, observed);
           signal.throwIfAborted();
-          return { prefix, future: fastTicks, until: end, end, estimated: false };
+          return { prefix, future: fastTicks, until: end, end, estimated: false, aggregated: true };
         }
       }
       while (!future.length && until < end) {
         from = until;
         until = Math.min(end, from + 3600000);
-        ticks = await quotes(symbol, from, until, signal);
-        future = point ? ticks.filter(t => t.time > point.time ||
-          (t.time === point.time && t.ordinal > point.ordinal)) : ticks;
+        future = await quotes(symbol, from, until, signal);
       }
-      const earlier = point ? await minutes(symbol, start, from, signal) : [];
-      const observed = point && !Number.isFinite(point.price)
-        ? { ...point, price: ticks.filter(t => t.time <= point.time).pop()?.price ??
-            earlier[earlier.length - 1]?.close ?? bar.open }
-        : point;
-      const prefix = observed ? foldReplayPrefix(bar.open, earlier, ticks, observed) : null;
       signal.throwIfAborted();
-      return { prefix, future, until, end, estimated: ticks.some(t => t.estimated) };
+      return { prefix, future, until, end, estimated: Boolean(ticks[0]?.estimated || future[0]?.estimated), aggregated: false };
     },
   };
 }

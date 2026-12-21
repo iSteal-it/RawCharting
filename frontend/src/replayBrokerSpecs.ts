@@ -544,7 +544,7 @@ export function hasDynamicUsdRate(
   if (typeof direct === 'number' && direct > 0) return true;
   const inverse = lookupRate(`USD${ccy}`);
   if (typeof inverse === 'number' && inverse > 0) return true;
-  return Object.prototype.hasOwnProperty.call(FALLBACK_USD_PER_UNIT, ccy);
+  return false;
 }
 
 /**

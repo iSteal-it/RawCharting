@@ -856,6 +856,12 @@ export function initJournalPanel(deps: JournalPanelDeps): JournalPanelHandle {
       const subBadges = document.createElement('span');
       subBadges.className = 'journal-item-sub-badges';
 
+      if (activeFields.setup && entry.setup !== null && entry.setup !== undefined) {
+        const sSpan = document.createElement('span');
+        sSpan.className = 'journal-mini-chip';
+        sSpan.textContent = `Setup ${entry.setup}`;
+        subBadges.appendChild(sSpan);
+      }
       const pips = activeFields.pips !== false ? entryEffectivePips(entry) : null;
       if (pips !== null) {
         const pSpan = document.createElement('span');
@@ -934,7 +940,7 @@ export function initJournalPanel(deps: JournalPanelDeps): JournalPanelHandle {
         'net',
         'Trading Net P&L',
         analytics.closedCount > 0 ? formatJournalPnl(analytics.netPnl, false, currency) : '—',
-        `${analytics.returnPct !== null ? `TWR ${analytics.returnPct > 0 ? '+' : ''}${analytics.returnPct.toFixed(2)}% · ` : ''}${analytics.closedCount} closed${analytics.openCount > 0 ? ` · ${analytics.openCount} open` : ''}`,
+        `${analytics.returnPct !== null ? `TWR ${analytics.returnPct > 0 ? '+' : ''}${analytics.returnPct.toFixed(2)}% · ` : ''}${analytics.closedCount} closed${af.setup ? ' setups' : ''}${analytics.openCount > 0 ? ` · ${analytics.openCount} open` : ''}`,
         analytics.netPnl > 0 ? 'pos' : analytics.netPnl < 0 ? 'neg' : '',
       ),
       buildAnalyticsStatCard(
@@ -959,7 +965,7 @@ export function initJournalPanel(deps: JournalPanelDeps): JournalPanelHandle {
         analytics.expectancyUsd !== null ? formatJournalPnl(analytics.expectancyUsd, false, currency) : '—',
         showRR
           ? `Exp R: ${analytics.expectancyR !== null ? `${analytics.expectancyR > 0 ? '+' : ''}${analytics.expectancyR.toFixed(2)}R` : '—'} · Avg ${analytics.avgRR !== null ? `${analytics.avgRR > 0 ? '+' : ''}${analytics.avgRR.toFixed(2)}R` : '—'}`
-          : `${analytics.closedCount} closed trade${analytics.closedCount === 1 ? '' : 's'}`,
+          : `${analytics.closedCount} closed ${af.setup ? 'setup' : 'trade'}${analytics.closedCount === 1 ? '' : 's'}`,
         (analytics.expectancyUsd ?? 0) > 0 ? 'pos' : (analytics.expectancyUsd ?? 0) < 0 ? 'neg' : '',
       ),
     ];

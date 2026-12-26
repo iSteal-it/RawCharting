@@ -349,11 +349,40 @@ export function extractNotePreviewText(rawHtml: string): string {
   return snapLabel.slice(0, 90);
 }
 
-/** Extract full readable plain text from rich note HTML (without 90-char preview truncation). */
-export function extractNotePlainText(rawHtml: string): string {
-  if (!rawHtml) return '';
-  const parser = new DOMParser();
-  const parsed = parser.parseFromString(rawHtml, 'text/html');
+const JOURNAL_IMG_SRC_RE =
+  /^(?:\/api\/storage\/journal\/snapshots\/[A-Za-z0-9_-]{4,64}\.(?:png|jpe?g|webp)|data:image\/(?:png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=\s]+)$/i;
+
+let cachedNoteDomParser: DOMParser | null = null;
+
+function getNoteDomParser(): DOMParser {
+  if (!cachedNoteDomParser) cachedNoteDomParser = new DOMParser();
+  return cachedNoteDomParser;
+}
+
+function normalizePlainText(raw: string): string {
+  return stripZeroWidth(raw)
+    .replace(/[ \t\r\f\v]+/g, ' ')
+    .replace(/ *\n */g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/** Parse rich note HTML at most once to extract readable plain text and safe journal image URLs. */
+export function extractNoteContent(rawHtml: string): { text: string; images: string[] } {
+  if (!rawHtml) return { text: '', images: [] };
+  if (!rawHtml.includes('<') && !rawHtml.includes('&')) {
+    return { text: normalizePlainText(rawHtml), images: [] };
+  }
+  const parsed = getNoteDomParser().parseFromString(rawHtml, 'text/html');
+  const images: string[] = [];
+  if (rawHtml.toLowerCase().includes('<img')) {
+    for (const img of Array.from(parsed.body.querySelectorAll<HTMLImageElement>('img[src]'))) {
+      const src = (img.getAttribute('src') || '').trim();
+      if (JOURNAL_IMG_SRC_RE.test(src)) {
+        images.push(src);
+      }
+    }
+  }
   for (const card of Array.from(
     parsed.body.querySelectorAll<HTMLElement>('.note-snapshot-card[data-snapshot="true"]'),
   )) {
@@ -370,11 +399,12 @@ export function extractNotePlainText(rawHtml: string): string {
   )) {
     blk.appendChild(parsed.createTextNode('\n'));
   }
-  return stripZeroWidth(parsed.body.textContent || '')
-    .replace(/[ \t\r\f\v]+/g, ' ')
-    .replace(/ *\n */g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+  return { text: normalizePlainText(parsed.body.textContent || ''), images };
+}
+
+/** Extract full readable plain text from rich note HTML (without 90-char preview truncation). */
+export function extractNotePlainText(rawHtml: string): string {
+  return extractNoteContent(rawHtml).text;
 }
 
 export function isRichEditorEmpty(editor: HTMLElement): boolean {

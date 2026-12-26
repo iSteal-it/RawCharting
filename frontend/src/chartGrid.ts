@@ -437,6 +437,7 @@ export function initGrid(primary:Vela, primaryLine:OhlcStatuslineHandle, current
     frame.addEventListener('pane-error',()=>{root.dataset.status='Unavailable';});
     frame.addEventListener('pane-loaded',()=>{root.dataset.status='';});
     frame.addEventListener('pane-ready',e=>{
+      if(!cells.includes(cell)) return;
       const {chart,bridge,line}=(e as CustomEvent<{chart:Vela;bridge:RawChartingLiveBridge;line:OhlcStatuslineHandle}>).detail;
       Object.assign(cell,{chart,bridge,ready:true});
       const copyStyle=()=>{

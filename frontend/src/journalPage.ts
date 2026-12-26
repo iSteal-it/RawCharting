@@ -48,6 +48,7 @@ import {
   entryEffectivePips,
   exportJournalAsCsv,
   exportJournalAsJson,
+  exportJournalAsXlsx,
   fetchMt5ImportCandidates,
   filterBalanceOpsForAccountAndRange,
   mt4Currency,
@@ -175,6 +176,7 @@ function bootstrapJournalPage(): void {
     exportBtn: byId<HTMLButtonElement>('jp-export-btn'),
     exportMenu: byId<HTMLDivElement>('jp-export-menu'),
     exportCsvBtn: byId<HTMLButtonElement>('jp-export-csv-btn'),
+    exportXlsxBtn: byId<HTMLButtonElement>('jp-export-xlsx-btn'),
     exportJsonBtn: byId<HTMLButtonElement>('jp-export-json-btn'),
     themeBtn: byId<HTMLButtonElement>('jp-theme-btn'),
     themeSun: byId<SVGElement>('jp-theme-sun'),
@@ -2397,6 +2399,10 @@ function bootstrapJournalPage(): void {
     if (ev.key === 'Enter') void refreshImportModal();
   });
 
+  const closeExportMenu = () => {
+    ui.exportMenu.classList.add('hidden');
+    ui.exportBtn.setAttribute('aria-expanded', 'false');
+  };
   ui.exportBtn.addEventListener('click', (ev) => {
     ev.stopPropagation();
     const opening = ui.exportMenu.classList.contains('hidden');
@@ -2407,39 +2413,50 @@ function bootstrapJournalPage(): void {
     if (!ui.exportMenu.classList.contains('hidden')) {
       const target = ev.target as Node | null;
       if (target && !ui.exportMenu.contains(target) && !ui.exportBtn.contains(target)) {
-        ui.exportMenu.classList.add('hidden');
-        ui.exportBtn.setAttribute('aria-expanded', 'false');
+        closeExportMenu();
       }
     }
   });
-  ui.exportCsvBtn.addEventListener('click', () => {
-    ui.exportMenu.classList.add('hidden');
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape' && !ui.exportMenu.classList.contains('hidden')) {
+      closeExportMenu();
+    }
+  });
+  const resolveExportScope = () => {
     const { config } = getEffectiveAccountState();
     const scoped = getScopedEntries();
     const scopedOps = getScopedBalanceOps();
     const settings = store.getSettings();
-    if (scoped.length === 0 && scopedOps.length === 0) {
-      showAppToast('No trade or transaction data in the selected duration', 'warn', 1800);
-      return;
-    }
     const tz = getDisplayTimeZone();
     const startLabel =
       typeof config?.start_date_ms === 'number'
         ? toLocalDateInputValue(config.start_date_ms, tz)
         : 'all';
     const endLabel =
-      config?.end_mode === 'custom' &&
-      typeof config.end_date_ms === 'number'
+      config?.end_mode === 'custom' && typeof config.end_date_ms === 'number'
         ? toLocalDateInputValue(config.end_date_ms, tz)
         : 'present';
-    const res = exportJournalAsCsv(scoped, {
-      balanceOps: scopedOps,
-      startLabel,
-      endLabel,
-      hiddenFields: settings.hidden_builtin_fields,
-      customFieldDefs: settings.custom_field_defs ?? [],
-      timeZone: tz,
-    });
+    return {
+      scoped,
+      scopedOps,
+      opts: {
+        balanceOps: scopedOps,
+        startLabel,
+        endLabel,
+        hiddenFields: settings.hidden_builtin_fields,
+        customFieldDefs: settings.custom_field_defs ?? [],
+        timeZone: tz,
+      },
+    };
+  };
+  ui.exportCsvBtn.addEventListener('click', () => {
+    closeExportMenu();
+    const { scoped, scopedOps, opts } = resolveExportScope();
+    if (scoped.length === 0 && scopedOps.length === 0) {
+      showAppToast('No trade or transaction data in the selected duration', 'warn', 1800);
+      return;
+    }
+    const res = exportJournalAsCsv(scoped, opts);
     const parts = [
       `${res.tradeCount} trade${res.tradeCount === 1 ? '' : 's'}`,
       ...(res.cashflowCount > 0
@@ -2448,8 +2465,55 @@ function bootstrapJournalPage(): void {
     ];
     showAppToast(`Exported ${parts.join(' & ')} CSV`, 'success', 1800);
   });
+  let exportingXlsx = false;
+  ui.exportXlsxBtn.addEventListener('click', async () => {
+    closeExportMenu();
+    if (exportingXlsx) return;
+    const { scoped, scopedOps, opts } = resolveExportScope();
+    if (scoped.length === 0 && scopedOps.length === 0) {
+      showAppToast('No trade or transaction data in the selected duration', 'warn', 1800);
+      return;
+    }
+    exportingXlsx = true;
+    const prevLabel = ui.exportBtn.textContent || 'Export ▾';
+    ui.exportBtn.disabled = true;
+    ui.exportBtn.textContent = 'Exporting…';
+    try {
+      const res = await exportJournalAsXlsx(scoped, {
+        ...opts,
+        sheetName: store.getActiveJournal()?.name || 'Journal',
+        onProgress: (label) => {
+          ui.exportBtn.textContent = label;
+        },
+      });
+      const parts = [
+        `${res.tradeCount} trade${res.tradeCount === 1 ? '' : 's'}`,
+        ...(res.imageCount > 0 ? [`${res.imageCount} pic${res.imageCount === 1 ? '' : 's'}`] : []),
+        ...(res.cashflowCount > 0
+          ? [`${res.cashflowCount} transaction${res.cashflowCount === 1 ? '' : 's'}`]
+          : []),
+      ];
+      const warnSuffix =
+        res.skippedImageCount > 0 ? ` (${res.skippedImageCount} skipped)` : '';
+      showAppToast(
+        `Exported ${parts.join(' & ')} Excel (.xlsx)${warnSuffix}`,
+        res.skippedImageCount > 0 ? 'warn' : 'success',
+        2200,
+      );
+    } catch (err) {
+      showAppToast(
+        err instanceof Error ? err.message : 'Could not export Excel (.xlsx)',
+        'warn',
+        2600,
+      );
+    } finally {
+      exportingXlsx = false;
+      ui.exportBtn.disabled = false;
+      ui.exportBtn.textContent = prevLabel;
+    }
+  });
   ui.exportJsonBtn.addEventListener('click', () => {
-    ui.exportMenu.classList.add('hidden');
+    closeExportMenu();
     exportJournalAsJson(getScopedEntries(), getDisplayTimeZone());
     showAppToast('Exported Trade Journal JSON', 'success', 1400);
   });

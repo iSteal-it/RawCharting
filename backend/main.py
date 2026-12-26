@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import signal
 import time
 from concurrent.futures import ProcessPoolExecutor
@@ -17,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.gzip import GZipMiddleware
 
+import journal_xlsx
 import news_service
 import trading
 import requests
@@ -312,7 +314,12 @@ class _SelectiveGZipMiddleware:
     async def __call__(self, scope, receive, send) -> None:
         if scope.get("type") == "http":
             path = str(scope.get("path") or "")
-            if path not in ("/api/ai/chat", "/api/ai/journal", "/api/ai/tool-results"):
+            if path not in (
+                "/api/ai/chat",
+                "/api/ai/journal",
+                "/api/ai/tool-results",
+                "/api/storage/journal/export/xlsx",
+            ):
                 await self.gzip_app(scope, receive, send)
                 return
         await self.app(scope, receive, send)
@@ -395,6 +402,18 @@ class NoteSnapshotUploadRequest(BaseModel):
 
 class ChartNoteCardsSaveRequest(BaseModel):
     cards: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class JournalXlsxExportRow(BaseModel):
+    values: list[Any] = Field(default_factory=list)
+    images: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class JournalXlsxExportRequest(BaseModel):
+    filename: str = "rawcharting-trade-journal.xlsx"
+    sheet_name: str = "Journal"
+    headers: list[str] = Field(default_factory=list)
+    rows: list[JournalXlsxExportRow] = Field(default_factory=list)
 
 
 class JournalCreateRequest(BaseModel):
@@ -1215,6 +1234,53 @@ async def get_journal_snapshot(filename: str):
 async def delete_journal_snapshot(filename: str):
     deleted = storage.delete_journal_snapshot(filename)
     return {"deleted": deleted, "filename": filename}
+
+
+@app.post("/api/storage/journal/export/xlsx")
+def export_journal_xlsx(req: JournalXlsxExportRequest):
+    def _lookup_snapshot(name: str) -> bytes | None:
+        path = storage.get_journal_snapshot_path(name)
+        if path is None:
+            return None
+        try:
+            return path.read_bytes()
+        except OSError:
+            return None
+
+    tmp_file, attached, skipped = journal_xlsx.build_journal_xlsx_file(
+        headers=req.headers,
+        rows=[row.model_dump() for row in req.rows],
+        snapshot_lookup=_lookup_snapshot,
+        sheet_name=req.sheet_name,
+    )
+    tmp_file.seek(0, os.SEEK_END)
+    total_size = tmp_file.tell()
+    tmp_file.seek(0)
+
+    def _stream_and_close():
+        try:
+            while True:
+                chunk = tmp_file.read(65_536)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            tmp_file.close()
+
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "-", req.filename.strip()).strip("-.") or "rawcharting-trade-journal"
+    if not stem.lower().endswith(".xlsx"):
+        stem = re.sub(r"\.(csv|json)$", "", stem, flags=re.IGNORECASE) + ".xlsx"
+    return StreamingResponse(
+        _stream_and_close(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": f'attachment; filename="{stem}"',
+            "Content-Length": str(total_size),
+            "X-Attached-Images": str(attached),
+            "X-Skipped-Images": str(skipped),
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @app.delete("/api/storage/journal/{entry_id}")

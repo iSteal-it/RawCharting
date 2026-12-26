@@ -1149,7 +1149,13 @@
                     <span id="journal-account-badge" class="journal-account-badge" title="Active MT5 Account">No MT5 Account</span>
                     <div class="journal-sync-top-actions">
                       <button type="button" id="journal-pip-settings" class="journal-sync-btn" title="Pip settings and historical recalculation">Pips</button>
-                      <button id="journal-export-csv-btn" type="button" class="journal-sync-btn" title="Export all trade data for selected duration as CSV">CSV ↓</button>
+                      <div class="jp-export-wrap">
+                        <button id="journal-export-btn" type="button" class="journal-sync-btn" aria-haspopup="menu" aria-expanded="false" title="Export journal as CSV or Excel (.xlsx with images)">Export ▾</button>
+                        <div id="journal-export-menu" class="jp-export-menu hidden" role="menu">
+                          <button id="journal-export-csv-btn" type="button" class="jp-export-item" role="menuitem">Export as CSV (.csv)</button>
+                          <button id="journal-export-xlsx-btn" type="button" class="jp-export-item" role="menuitem" title="Export trades and embedded screenshots as an Excel workbook">Export as Excel (.xlsx)</button>
+                        </div>
+                      </div>
                       <button id="journal-sync-btn" type="button" class="journal-sync-btn" title="Sync MT5 trades for this account &amp; date range">
                         <span class="journal-sync-spin" aria-hidden="true">↻</span>
                         <span id="journal-sync-label">Sync</span>

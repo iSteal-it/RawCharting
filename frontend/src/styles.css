@@ -9702,7 +9702,7 @@ html.dark .journal-import-tab.active {
   position: absolute;
   top: calc(100% + 5px);
   right: 0;
-  min-width: 155px;
+  min-width: 185px;
   padding: 4px;
   border-radius: 8px;
   border: 1px solid var(--border);
@@ -9724,6 +9724,7 @@ html.dark .journal-import-tab.active {
   font-size: 12px;
   font-weight: 600;
   text-align: left;
+  white-space: nowrap;
   cursor: pointer;
 }
 

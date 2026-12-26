@@ -872,12 +872,14 @@ export const api = {
       drawing_tool_templates?: Record<string, any> | null;
     },
     keepalive = false,
-  ) =>
-    jsonFetch<Preferences>('/api/storage/preferences', {
+  ) => {
+    const body = JSON.stringify(payload);
+    return jsonFetch<Preferences>('/api/storage/preferences', {
       method: 'POST',
-      body: JSON.stringify(payload),
-      keepalive,
-    }),
+      body,
+      keepalive: keepalive && body.length < 60_000,
+    });
+  },
 
   getWatchlist: () => jsonFetch<WatchlistStateResponse>('/api/storage/watchlist'),
 

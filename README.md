@@ -1,4 +1,4 @@
-# RawCharting v1.4.4 — Free Minimalist TradingView Alternative with AI Copilot, Bar Replay, Trade Journal & MT5 Bridge
+# RawCharting v1.4.5 — Free Minimalist TradingView Alternative with AI Copilot, Bar Replay, Trade Journal & MT5 Bridge
 
 > **100% free, open-source, lightweight TradingView alternative for Windows — built for MetaTrader 5 (MT5) traders.** Includes live MT5 streaming & direct order execution, free candle & bar replay, backtesting & Live Demo simulator, AI chart analysis copilot, Pine Script v5/v6 indicators, multi-chart synced layouts, SQLite FTS5 Trade Journal & analytics, price alerts, rich chart notes, and live market news — with zero subscriptions or paywalls.
 
@@ -9,6 +9,7 @@
 ## Table of Contents
 
 - [Why Choose RawCharting?](#why-choose-rawcharting)
+- [What's New in v1.4.5](#whats-new-in-v145)
 - [What's New in v1.4.4](#whats-new-in-v144)
 - [What's New in v1.4.3](#whats-new-in-v143)
 - [What's New in v1.4.2](#whats-new-in-v142)
@@ -45,6 +46,11 @@ Most modern charting platforms gate essential workflows behind costly recurring 
 - **Local-First Privacy** — User data lives cleanly in `%LOCALAPPDATA%\RawCharting\profile\database\rawcharting.db` (SQLite WAL + FTS5 trigram search) with daily rolling backups and multi-profile browser storage isolation.
 
 ---
+
+## What's New in v1.4.5
+
+- **Trade Journal Export Menu (CSV & Excel `.xlsx` with Images)**: Both the floating Journal panel and full Trade Journal page now offer an **Export ▾** menu to export as **CSV (`.csv`)** or **Excel (`.xlsx`)** with every PNG/JPEG/WebP screenshot embedded in dedicated `Screenshot N` columns (WebP converted to PNG automatically for broad compatibility), frozen styled header, auto-filter, numeric cells, and formula-safe text.
+- **Big-Data Streaming & Performance Optimization**: Zero-dependency streaming `.xlsx` builder (`backend/journal_xlsx.py`) writes images directly with `ZIP_STORED` (up to `512 MB`), deduplicates repeated screenshots by SHA-256 and filename cache, skips gzip re-compression, enforces Excel limits (32,767-char cells, 16,384 cols, 1,048,576 rows, reserved sheet names, decompression-bomb guard), and streams back via `StreamingResponse`. On the frontend, single-pass HTML parsing (`extractNoteContent`), O(1) custom-field lookups, yielded chunked table building, bounded WebP concurrency (4), live button progress text, and a 60 KB `keepalive` guard keep large exports smooth.
 
 ## What's New in v1.4.4
 
@@ -247,7 +253,7 @@ All personal data stays cleanly separated from application code inside your Wind
 - **Creating a Local/Maintainer Release Package**:
   1. Update `"version"` in `version.json`, `frontend/package.json`, and `frontend/package-lock.json`.
   2. Run **`build_release.bat`** (or `build_release.bat --no-pause`) to compile `frontend/dist/` and package `release/RawCharting-v<version>-win64.zip` cleanly excluding `data/`, `config.json`, `backend/.venv/`, and `frontend/node_modules/`.
-  3. Attach the generated archive to a matching GitHub Release tag (e.g. `v1.4.4`).
+  3. Attach the generated archive to a matching GitHub Release tag (e.g. `v1.4.5`).
 
 ---
 

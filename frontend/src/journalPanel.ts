@@ -43,6 +43,7 @@ import {
   entryDurationMs,
   entryEffectivePips,
   exportJournalAsCsv,
+  exportJournalAsXlsx,
   filterBalanceOpsForAccountAndRange,
   mt4Currency,
   filterEntriesForAccountAndRange,
@@ -120,7 +121,10 @@ export function initJournalPanel(deps: JournalPanelDeps): JournalPanelHandle {
     bookConfirmBtn: byId<HTMLButtonElement>('journal-book-confirm-btn'),
     bookCancelBtn: byId<HTMLButtonElement>('journal-book-cancel-btn'),
     accountBadge: byId<HTMLSpanElement>('journal-account-badge'),
+    exportBtn: byId<HTMLButtonElement>('journal-export-btn'),
+    exportMenu: byId<HTMLDivElement>('journal-export-menu'),
     exportCsvBtn: byId<HTMLButtonElement>('journal-export-csv-btn'),
+    exportXlsxBtn: byId<HTMLButtonElement>('journal-export-xlsx-btn'),
     syncBtn: byId<HTMLButtonElement>('journal-sync-btn'),
     syncLabel: byId<HTMLSpanElement>('journal-sync-label'),
     dateRow: byId<HTMLDivElement>('journal-date-row'),
@@ -1097,7 +1101,33 @@ export function initJournalPanel(deps: JournalPanelDeps): JournalPanelHandle {
     deps.onRequestClose?.();
   });
 
-  ui.exportCsvBtn.addEventListener('click', () => {
+  const closeExportMenu = () => {
+    ui.exportMenu.classList.add('hidden');
+    ui.exportBtn.setAttribute('aria-expanded', 'false');
+  };
+  ui.exportBtn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    const opening = ui.exportMenu.classList.contains('hidden');
+    ui.exportMenu.classList.toggle('hidden', !opening);
+    ui.exportBtn.setAttribute('aria-expanded', String(opening));
+  });
+  const onExportDocClick = (ev: MouseEvent) => {
+    if (!ui.exportMenu.classList.contains('hidden')) {
+      const target = ev.target as Node | null;
+      if (target && !ui.exportMenu.contains(target) && !ui.exportBtn.contains(target)) {
+        closeExportMenu();
+      }
+    }
+  };
+  const onExportKeyDown = (ev: KeyboardEvent) => {
+    if (ev.key === 'Escape' && !ui.exportMenu.classList.contains('hidden')) {
+      closeExportMenu();
+    }
+  };
+  document.addEventListener('click', onExportDocClick);
+  document.addEventListener('keydown', onExportKeyDown);
+
+  const resolveExportScope = () => {
     const { accountKey, config } = getEffectiveAccountState();
     const scoped = getScopedEntries();
     const scopedOps = filterBalanceOpsForAccountAndRange(
@@ -1105,10 +1135,6 @@ export function initJournalPanel(deps: JournalPanelDeps): JournalPanelHandle {
       config,
     );
     const settings = store.getSettings();
-    if (scoped.length === 0 && scopedOps.length === 0) {
-      showAppToast('No trade or transaction data in the selected duration', 'warn', 1800);
-      return;
-    }
     const tz = getDisplayTimeZone();
     const startLabel =
       typeof config?.start_date_ms === 'number'
@@ -1118,15 +1144,29 @@ export function initJournalPanel(deps: JournalPanelDeps): JournalPanelHandle {
       config?.end_mode === 'custom' && typeof config.end_date_ms === 'number'
         ? toLocalDateInputValue(config.end_date_ms, tz)
         : 'present';
-    const res = exportJournalAsCsv(scoped, {
-      balanceOps: scopedOps,
-      startLabel,
-      endLabel,
-      hiddenFields: settings.hidden_builtin_fields,
-      customFieldDefs: settings.custom_field_defs ?? [],
-      timeZone: tz,
-    });
-    flashButtonConfirm(ui.exportCsvBtn);
+    return {
+      scoped,
+      scopedOps,
+      opts: {
+        balanceOps: scopedOps,
+        startLabel,
+        endLabel,
+        hiddenFields: settings.hidden_builtin_fields,
+        customFieldDefs: settings.custom_field_defs ?? [],
+        timeZone: tz,
+      },
+    };
+  };
+
+  ui.exportCsvBtn.addEventListener('click', () => {
+    closeExportMenu();
+    const { scoped, scopedOps, opts } = resolveExportScope();
+    if (scoped.length === 0 && scopedOps.length === 0) {
+      showAppToast('No trade or transaction data in the selected duration', 'warn', 1800);
+      return;
+    }
+    const res = exportJournalAsCsv(scoped, opts);
+    flashButtonConfirm(ui.exportBtn);
     const parts = [
       `${res.tradeCount} trade${res.tradeCount === 1 ? '' : 's'}`,
       ...(res.cashflowCount > 0
@@ -1134,6 +1174,55 @@ export function initJournalPanel(deps: JournalPanelDeps): JournalPanelHandle {
         : []),
     ];
     showAppToast(`Exported ${parts.join(' & ')} (${res.filename})`, 'success', 1800);
+  });
+
+  let exportingXlsx = false;
+  ui.exportXlsxBtn.addEventListener('click', async () => {
+    closeExportMenu();
+    if (exportingXlsx) return;
+    const { scoped, scopedOps, opts } = resolveExportScope();
+    if (scoped.length === 0 && scopedOps.length === 0) {
+      showAppToast('No trade or transaction data in the selected duration', 'warn', 1800);
+      return;
+    }
+    exportingXlsx = true;
+    const prevLabel = ui.exportBtn.textContent || 'Export ▾';
+    ui.exportBtn.disabled = true;
+    ui.exportBtn.textContent = 'Exporting…';
+    try {
+      const res = await exportJournalAsXlsx(scoped, {
+        ...opts,
+        sheetName: store.getActiveJournal()?.name || 'Journal',
+        onProgress: (label) => {
+          ui.exportBtn.textContent = label;
+        },
+      });
+      flashButtonConfirm(ui.exportBtn);
+      const parts = [
+        `${res.tradeCount} trade${res.tradeCount === 1 ? '' : 's'}`,
+        ...(res.imageCount > 0 ? [`${res.imageCount} pic${res.imageCount === 1 ? '' : 's'}`] : []),
+        ...(res.cashflowCount > 0
+          ? [`${res.cashflowCount} transaction${res.cashflowCount === 1 ? '' : 's'}`]
+          : []),
+      ];
+      const warnSuffix =
+        res.skippedImageCount > 0 ? ` (${res.skippedImageCount} skipped)` : '';
+      showAppToast(
+        `Exported ${parts.join(' & ')} (${res.filename})${warnSuffix}`,
+        res.skippedImageCount > 0 ? 'warn' : 'success',
+        2200,
+      );
+    } catch (err) {
+      showAppToast(
+        err instanceof Error ? err.message : 'Could not export Excel (.xlsx)',
+        'warn',
+        2600,
+      );
+    } finally {
+      exportingXlsx = false;
+      ui.exportBtn.disabled = false;
+      ui.exportBtn.textContent = prevLabel;
+    }
   });
 
   ui.syncBtn.addEventListener('click', () => {
@@ -1421,6 +1510,7 @@ export function initJournalPanel(deps: JournalPanelDeps): JournalPanelHandle {
       // No trade editor state to flush in read-only overview panel.
     },
     closePopovers: () => {
+      closeExportMenu();
       setBarDayPickerOpen(false);
       bookControls.closeInline();
     },
@@ -1428,6 +1518,8 @@ export function initJournalPanel(deps: JournalPanelDeps): JournalPanelHandle {
       if (dashboardFrame) cancelAnimationFrame(dashboardFrame);
       dashboard.destroy();
       document.removeEventListener('pointerdown', onDocPointerDown);
+      document.removeEventListener('click', onExportDocClick);
+      document.removeEventListener('keydown', onExportKeyDown);
       window.clearInterval(autoSyncTimer);
       unsubStore();
       draggable.destroy();

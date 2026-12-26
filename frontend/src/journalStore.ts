@@ -30,7 +30,7 @@ import {
   type Mt5Status,
 } from './api';
 import {
-  extractNotePlainText,
+  extractNoteContent,
   extractNotePreviewText,
   sanitizeNoteHtml,
   sanitizeSnapshotUrl,
@@ -2272,7 +2272,7 @@ function triggerBlobDownload(filename: string, content: string, mime: string): v
   document.body.appendChild(a);
   a.click();
   a.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  window.setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
 
 export function exportJournalAsJson(entries: JournalEntry[], timeZone?: string): void {
@@ -2301,15 +2301,104 @@ export interface CsvExportOptions {
   timeZone?: string;
 }
 
-export function buildJournalCsvContent(
-  entries: JournalEntry[],
-  opts?: CsvExportOptions,
-): { csv: string; rowCount: number; tradeCount: number; cashflowCount: number; filename: string } {
+const JOURNAL_SNAPSHOT_SRC_RE =
+  /^\/api\/storage\/journal\/snapshots\/([A-Za-z0-9_-]{4,64}\.(png|jpe?g|webp))$/i;
+const JOURNAL_IMAGE_DATA_URL_RE =
+  /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=\s]+$/i;
+const EXPORT_YIELD_INTERVAL = 150;
+const EXPORT_WEBP_CONCURRENCY = 4;
+
+export type JournalXlsxImageSpec = { filename?: string; data_url?: string };
+
+export interface JournalExportRow {
+  kind: 'trade' | 'cashflow';
+  values: Array<string | number>;
+  imageSources: string[];
+}
+
+function yieldToMain(): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, 0));
+}
+
+async function convertImageSrcToPngDataUrl(src: string): Promise<string | null> {
+  try {
+    let sourceUrl = src;
+    let objectUrl: string | null = null;
+    if (!src.startsWith('data:')) {
+      const res = await fetch(src);
+      if (!res.ok) return null;
+      objectUrl = URL.createObjectURL(await res.blob());
+      sourceUrl = objectUrl;
+    }
+    try {
+      return await new Promise<string | null>((resolve) => {
+        const img = new Image();
+        img.onload = () => {
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, img.naturalWidth);
+          canvas.height = Math.max(1, img.naturalHeight);
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(null);
+            return;
+          }
+          ctx.drawImage(img, 0, 0);
+          resolve(canvas.toDataURL('image/png'));
+        };
+        img.onerror = () => resolve(null);
+        img.src = sourceUrl;
+      });
+    } finally {
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    }
+  } catch {
+    return null;
+  }
+}
+
+async function runWithConcurrency<T>(
+  items: T[],
+  limit: number,
+  worker: (item: T) => Promise<void>,
+): Promise<void> {
+  if (items.length === 0) return;
+  const count = Math.max(1, Math.min(limit, items.length));
+  let cursor = 0;
+  await Promise.all(
+    Array.from({ length: count }, async () => {
+      while (cursor < items.length) {
+        const idx = cursor++;
+        await worker(items[idx]);
+      }
+    }),
+  );
+}
+
+function normalizeExportCell(v: unknown): string | number {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : '';
+  return String(v ?? '');
+}
+
+function formatExportCashflowNote(op: Mt5BalanceOperation): string {
+  const label = (op.label || '').trim();
+  const comment = (op.comment || '').trim();
+  const parts: string[] = [];
+  if (label) parts.push(label);
+  if (comment && comment.toLowerCase() !== label.toLowerCase()) {
+    parts.push(comment);
+  } else if (op.deal_ticket) {
+    parts.push(`Deal #${op.deal_ticket}`);
+  }
+  return parts.join(' · ');
+}
+
+function prepareJournalExportMeta(entries: JournalEntry[], opts?: CsvExportOptions) {
   const hiddenSet = new Set(sanitizeHiddenBuiltinFields(opts?.hiddenFields ?? []));
   const customKeys =
     opts?.customFieldDefs !== undefined
       ? sanitizeCustomFieldDefs(opts.customFieldDefs).map((d) => d.key)
       : collectKnownCustomFieldKeys(entries);
+  const customKeysLower = customKeys.map((k) => k.toLowerCase());
 
   const activeFieldCols: Array<{
     fid?: string;
@@ -2375,11 +2464,11 @@ export function buildJournalCsvContent(
   const visibleCols = activeFieldCols.filter((c) => !c.fid || !hiddenSet.has(c.fid));
   const headers = [...visibleCols.map((c) => c.header), ...customKeys, 'Notes'];
 
-  type CsvEvent =
+  type ExportEvent =
     | { kind: 'trade'; timeMs: number; chronoKey: string; entry: JournalEntry }
     | { kind: 'cashflow'; timeMs: number; chronoKey: string; op: Mt5BalanceOperation };
 
-  const events: CsvEvent[] = [
+  const events: ExportEvent[] = [
     ...entries.map((entry) => ({
       kind: 'trade' as const,
       timeMs: getJournalEntryEffectiveTime(entry),
@@ -2398,57 +2487,136 @@ export function buildJournalCsvContent(
     (a, b) => a.timeMs - b.timeMs || compareJournalChronoKeys(a.chronoKey, b.chronoKey),
   );
 
-  const formatCashflowNote = (op: Mt5BalanceOperation): string => {
-    const label = (op.label || '').trim();
-    const comment = (op.comment || '').trim();
-    const parts: string[] = [];
-    if (label) parts.push(label);
-    if (comment && comment.toLowerCase() !== label.toLowerCase()) {
-      parts.push(comment);
-    } else if (op.deal_ticket) {
-      parts.push(`Deal #${op.deal_ticket}`);
-    }
-    return parts.join(' · ');
-  };
-
-  const rows = events.map((ev) => {
-    if (ev.kind === 'cashflow') {
-      const cells = [
-        ...visibleCols.map((c) => (c.getCashflowVal ? c.getCashflowVal(ev.op) : '')),
-        ...customKeys.map(() => ''),
-        formatCashflowNote(ev.op),
-      ];
-      return cells.map(csvCell).join(',');
-    }
-    const e = ev.entry;
-    const rawCustom = e.custom_fields ?? {};
-    const cells = [
-      ...visibleCols.map((c) => c.getVal(e)),
-      ...customKeys.map((k) => {
-        const mk = Object.keys(rawCustom).find((rk) => rk.toLowerCase() === k.toLowerCase());
-        return mk ? rawCustom[mk] ?? '' : '';
-      }),
-      extractNotePlainText(e.content_html),
-    ];
-    return cells.map(csvCell).join(',');
-  });
-
   const cleanSeg = (s: string) => s.replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
   const stamp = toLocalDateKey(Date.now(), opts?.timeZone);
   const rangePart =
     opts?.startLabel || opts?.endLabel
       ? `${cleanSeg(opts.startLabel || 'start')}_to_${cleanSeg(opts.endLabel || 'present')}`
       : stamp;
-  const filename = `rawcharting-trade-journal-${rangePart}.csv`;
-  const csv = '\uFEFF' + [headers.join(','), ...rows].join('\r\n');
 
-  const cashflowCount = (opts?.balanceOps ?? []).length;
+  return {
+    visibleCols,
+    customKeys,
+    customKeysLower,
+    headers,
+    events,
+    tradeCount: entries.length,
+    cashflowCount: (opts?.balanceOps ?? []).length,
+    filenameStem: `rawcharting-trade-journal-${rangePart}`,
+  };
+}
+
+function buildExportRow(
+  ev: ReturnType<typeof prepareJournalExportMeta>['events'][number],
+  visibleCols: ReturnType<typeof prepareJournalExportMeta>['visibleCols'],
+  customKeysLower: string[],
+): JournalExportRow {
+  if (ev.kind === 'cashflow') {
+    const values = new Array<string | number>(visibleCols.length + customKeysLower.length + 1);
+    let pos = 0;
+    for (const c of visibleCols) {
+      values[pos++] = normalizeExportCell(c.getCashflowVal ? c.getCashflowVal(ev.op) : '');
+    }
+    for (let i = 0; i < customKeysLower.length; i++) values[pos++] = '';
+    values[pos] = formatExportCashflowNote(ev.op);
+    return { kind: 'cashflow', values, imageSources: [] };
+  }
+
+  const e = ev.entry;
+  const note = extractNoteContent(e.content_html);
+  const values = new Array<string | number>(visibleCols.length + customKeysLower.length + 1);
+  let pos = 0;
+  for (const c of visibleCols) {
+    values[pos++] = normalizeExportCell(c.getVal(e));
+  }
+  if (customKeysLower.length > 0) {
+    const rawCustom = e.custom_fields;
+    if (rawCustom) {
+      const lowerMap = new Map<string, string>();
+      for (const rk in rawCustom) {
+        if (Object.prototype.hasOwnProperty.call(rawCustom, rk)) {
+          const lk = rk.toLowerCase();
+          if (!lowerMap.has(lk)) lowerMap.set(lk, String(rawCustom[rk] ?? ''));
+        }
+      }
+      for (const lk of customKeysLower) {
+        values[pos++] = lowerMap.get(lk) ?? '';
+      }
+    } else {
+      for (let i = 0; i < customKeysLower.length; i++) values[pos++] = '';
+    }
+  }
+  values[pos] = note.text;
+  return { kind: 'trade', values, imageSources: note.images };
+}
+
+export function buildJournalExportTable(
+  entries: JournalEntry[],
+  opts?: CsvExportOptions,
+): {
+  headers: string[];
+  rows: JournalExportRow[];
+  rowCount: number;
+  tradeCount: number;
+  cashflowCount: number;
+  filenameStem: string;
+} {
+  const meta = prepareJournalExportMeta(entries, opts);
+  const rows = meta.events.map((ev) =>
+    buildExportRow(ev, meta.visibleCols, meta.customKeysLower),
+  );
+  return {
+    headers: meta.headers,
+    rows,
+    rowCount: meta.events.length,
+    tradeCount: meta.tradeCount,
+    cashflowCount: meta.cashflowCount,
+    filenameStem: meta.filenameStem,
+  };
+}
+
+export async function buildJournalExportTableAsync(
+  entries: JournalEntry[],
+  opts?: CsvExportOptions,
+): Promise<{
+  headers: string[];
+  rows: JournalExportRow[];
+  rowCount: number;
+  tradeCount: number;
+  cashflowCount: number;
+  filenameStem: string;
+}> {
+  const meta = prepareJournalExportMeta(entries, opts);
+  const rows: JournalExportRow[] = new Array(meta.events.length);
+  for (let i = 0; i < meta.events.length; i++) {
+    rows[i] = buildExportRow(meta.events[i], meta.visibleCols, meta.customKeysLower);
+    if (i > 0 && i % EXPORT_YIELD_INTERVAL === 0) {
+      await yieldToMain();
+    }
+  }
+  return {
+    headers: meta.headers,
+    rows,
+    rowCount: meta.events.length,
+    tradeCount: meta.tradeCount,
+    cashflowCount: meta.cashflowCount,
+    filenameStem: meta.filenameStem,
+  };
+}
+
+export function buildJournalCsvContent(
+  entries: JournalEntry[],
+  opts?: CsvExportOptions,
+): { csv: string; rowCount: number; tradeCount: number; cashflowCount: number; filename: string } {
+  const table = buildJournalExportTable(entries, opts);
+  const rows = table.rows.map((r) => r.values.map(csvCell).join(','));
+  const csv = '\uFEFF' + [table.headers.join(','), ...rows].join('\r\n');
   return {
     csv,
-    rowCount: events.length,
-    tradeCount: entries.length,
-    cashflowCount,
-    filename,
+    rowCount: table.rowCount,
+    tradeCount: table.tradeCount,
+    cashflowCount: table.cashflowCount,
+    filename: `${table.filenameStem}.csv`,
   };
 }
 
@@ -2463,6 +2631,118 @@ export function exportJournalAsCsv(
     tradeCount: result.tradeCount,
     cashflowCount: result.cashflowCount,
     filename: result.filename,
+  };
+}
+
+export async function exportJournalAsXlsx(
+  entries: JournalEntry[],
+  opts?: CsvExportOptions & { sheetName?: string; onProgress?: (label: string) => void },
+): Promise<{
+  rowCount: number;
+  tradeCount: number;
+  cashflowCount: number;
+  imageCount: number;
+  skippedImageCount: number;
+  filename: string;
+}> {
+  opts?.onProgress?.('Preparing…');
+  const table = await buildJournalExportTableAsync(entries, opts);
+  const filename = `${table.filenameStem}.xlsx`;
+
+  // Collect unique WebP sources and convert with bounded concurrency so large journals never spike RAM.
+  const webpSources: string[] = [];
+  const webpSet = new Set<string>();
+  for (const row of table.rows) {
+    for (const src of row.imageSources) {
+      const snapMatch = JOURNAL_SNAPSHOT_SRC_RE.exec(src);
+      const isWebp =
+        (snapMatch && snapMatch[2].toLowerCase() === 'webp') ||
+        /^data:image\/webp;/i.test(src);
+      if (isWebp && !webpSet.has(src)) {
+        webpSet.add(src);
+        webpSources.push(src);
+      }
+    }
+  }
+
+  const webpCache = new Map<string, string | null>();
+  if (webpSources.length > 0) {
+    opts?.onProgress?.(`Converting ${webpSources.length} pics…`);
+    await runWithConcurrency(webpSources, EXPORT_WEBP_CONCURRENCY, async (src) => {
+      webpCache.set(src, await convertImageSrcToPngDataUrl(src));
+    });
+  }
+
+  let clientSkipped = 0;
+  const rows: Array<{ values: Array<string | number>; images: JournalXlsxImageSpec[] }> =
+    new Array(table.rows.length);
+  for (let i = 0; i < table.rows.length; i++) {
+    const row = table.rows[i];
+    const images: JournalXlsxImageSpec[] = [];
+    for (const src of row.imageSources) {
+      const snapMatch = JOURNAL_SNAPSHOT_SRC_RE.exec(src);
+      if (snapMatch) {
+        const [, snapFile, ext] = snapMatch;
+        if (ext.toLowerCase() === 'webp') {
+          const converted = webpCache.get(src);
+          if (converted) images.push({ data_url: converted });
+          else clientSkipped += 1;
+        } else {
+          images.push({ filename: snapFile });
+        }
+      } else if (JOURNAL_IMAGE_DATA_URL_RE.test(src)) {
+        if (/^data:image\/webp;/i.test(src)) {
+          const converted = webpCache.get(src);
+          if (converted) images.push({ data_url: converted });
+          else clientSkipped += 1;
+        } else {
+          images.push({ data_url: src });
+        }
+      }
+    }
+    rows[i] = { values: row.values, images };
+    if (i > 0 && i % EXPORT_YIELD_INTERVAL === 0) {
+      await yieldToMain();
+    }
+  }
+
+  opts?.onProgress?.('Building Excel…');
+  const res = await fetch('/api/storage/journal/export/xlsx', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      filename,
+      sheet_name: opts?.sheetName || 'Journal',
+      headers: table.headers,
+      rows,
+    }),
+  });
+  if (res.status === 404) {
+    throw new Error('Restart the RawCharting backend to enable Excel (.xlsx) export.');
+  }
+  if (!res.ok) {
+    throw new Error(`Could not export Excel file (${res.status}).`);
+  }
+
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+
+  const attachedHeader = Number(res.headers.get('X-Attached-Images') || 0);
+  const skippedHeader = Number(res.headers.get('X-Skipped-Images') || 0);
+  return {
+    rowCount: table.rowCount,
+    tradeCount: table.tradeCount,
+    cashflowCount: table.cashflowCount,
+    imageCount: Number.isFinite(attachedHeader) ? attachedHeader : 0,
+    skippedImageCount: (Number.isFinite(skippedHeader) ? skippedHeader : 0) + clientSkipped,
+    filename,
   };
 }
 

@@ -122,6 +122,12 @@ interface LocalCustomPrefs {
   custom_timeframes?: string[];
   chart_config?: Record<string, any> | null;
   native_indicators?: NativeIndicatorPref[] | null;
+  drawing_tool_defaults?: Record<string, any> | null;
+  drawing_tool_templates?: Record<string, any> | null;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, any> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 function readLocalCustomPrefs(): LocalCustomPrefs {
@@ -365,6 +371,16 @@ async function bootstrap() {
     prefs.native_indicators != null
       ? prefs.native_indicators
       : (localCustom.native_indicators ?? null);
+  const savedDrawingToolDefaults: Record<string, any> = isPlainRecord(prefs.drawing_tool_defaults)
+    ? prefs.drawing_tool_defaults
+    : isPlainRecord(localCustom.drawing_tool_defaults)
+      ? localCustom.drawing_tool_defaults
+      : {};
+  const savedDrawingToolTemplates: Record<string, any> = isPlainRecord(prefs.drawing_tool_templates)
+    ? prefs.drawing_tool_templates
+    : isPlainRecord(localCustom.drawing_tool_templates)
+      ? localCustom.drawing_tool_templates
+      : {};
   let activeTheme: 'light' | 'dark' =
     hasBackendExtended &&
     (prefs.chart_config != null || prefs.native_indicators != null || prefs.theme === 'dark')
@@ -528,6 +544,12 @@ async function bootstrap() {
       clearOnSymbolChange: true,
     },
   });
+  if (Object.keys(savedDrawingToolDefaults).length > 0) {
+    chart.drawings.setToolDefaults(savedDrawingToolDefaults);
+  }
+  if (Object.keys(savedDrawingToolTemplates).length > 0) {
+    chart.drawings.setToolTemplates(savedDrawingToolTemplates);
+  }
   let grid:ReturnType<typeof initGrid> | undefined;
 
   if (!savedChartConfig) {
@@ -1175,6 +1197,8 @@ async function bootstrap() {
   function persistPreferences(keepalive = false) {
     const chartConfig = collectChartConfig();
     const nativeIndicators = nativeInitialized ? collectNativeIndicatorPrefs() : savedNativeList;
+    const drawingToolDefaults = chart.drawings.toolDefaults();
+    const drawingToolTemplates = chart.drawings.toolTemplates();
     writeLocalCustomPrefs({
       theme: activeTheme,
       timezone: activeTimezoneChoice,
@@ -1183,6 +1207,8 @@ async function bootstrap() {
       custom_timeframes: customTimeframes,
       chart_config: chartConfig,
       native_indicators: nativeIndicators,
+      drawing_tool_defaults: drawingToolDefaults,
+      drawing_tool_templates: drawingToolTemplates,
     });
     void api.savePreferences(
       {
@@ -1198,6 +1224,8 @@ async function bootstrap() {
         custom_timezones: customTimezones,
         chart_config: chartConfig,
         native_indicators: nativeIndicators,
+        drawing_tool_defaults: drawingToolDefaults,
+        drawing_tool_templates: drawingToolTemplates,
       },
       keepalive,
     );
@@ -1788,6 +1816,8 @@ async function bootstrap() {
     });
   }
   chart.on('drawing:replaced', syncDrawingHistoryButtons);
+  chart.on('drawing:defaults', scheduleConfigPersist);
+  chart.on('drawing:templates', scheduleConfigPersist);
   chart.on('drawing:tool', ({ type }) => {
     if (type !== null && chartNoteOverlay?.isPlacementArmed()) {
       chartNoteOverlay.cancelPlacement();

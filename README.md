@@ -1,4 +1,4 @@
-# RawCharting v1.4.3 — Free Minimalist TradingView Alternative with AI Copilot, Bar Replay, Trade Journal & MT5 Bridge
+# RawCharting v1.4.4 — Free Minimalist TradingView Alternative with AI Copilot, Bar Replay, Trade Journal & MT5 Bridge
 
 > **100% free, open-source, lightweight TradingView alternative for Windows — built for MetaTrader 5 (MT5) traders.** Includes live MT5 streaming & direct order execution, free candle & bar replay, backtesting & Live Demo simulator, AI chart analysis copilot, Pine Script v5/v6 indicators, multi-chart synced layouts, SQLite FTS5 Trade Journal & analytics, price alerts, rich chart notes, and live market news — with zero subscriptions or paywalls.
 
@@ -9,6 +9,7 @@
 ## Table of Contents
 
 - [Why Choose RawCharting?](#why-choose-rawcharting)
+- [What's New in v1.4.4](#whats-new-in-v144)
 - [What's New in v1.4.3](#whats-new-in-v143)
 - [What's New in v1.4.2](#whats-new-in-v142)
 - [What's New in v1.4.1](#whats-new-in-v141)
@@ -44,6 +45,11 @@ Most modern charting platforms gate essential workflows behind costly recurring 
 - **Local-First Privacy** — User data lives cleanly in `%LOCALAPPDATA%\RawCharting\profile\database\rawcharting.db` (SQLite WAL + FTS5 trigram search) with daily rolling backups and multi-profile browser storage isolation.
 
 ---
+
+## What's New in v1.4.4
+
+- **Persistent Drawing Tool Defaults & Saved Styles**: Any custom values, colors, widths, text styling (excluding typed text), tool props, and saved style templates you apply to a drawing tool are now saved in your profile preferences (with `localStorage` fallback) and restored across reloads, deletions, indicator removals, and multi-chart linked panes until you click **Style → Reset to default** (or **⋮ → Reset settings**) for that tool.
+- **Trade Journal Snapshot Capture & Resizable Cards**: Capture the current chart directly into Trade Journal notes across tabs (`BroadcastChannel`) and resize embedded snapshot cards with east/corner drag handles (double-click to reset size).
 
 ## What's New in v1.4.3
 
@@ -241,7 +247,7 @@ All personal data stays cleanly separated from application code inside your Wind
 - **Creating a Local/Maintainer Release Package**:
   1. Update `"version"` in `version.json`, `frontend/package.json`, and `frontend/package-lock.json`.
   2. Run **`build_release.bat`** (or `build_release.bat --no-pause`) to compile `frontend/dist/` and package `release/RawCharting-v<version>-win64.zip` cleanly excluding `data/`, `config.json`, `backend/.venv/`, and `frontend/node_modules/`.
-  3. Attach the generated archive to a matching GitHub Release tag (e.g. `v1.4.3`).
+  3. Attach the generated archive to a matching GitHub Release tag (e.g. `v1.4.4`).
 
 ---
 

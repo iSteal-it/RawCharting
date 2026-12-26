@@ -142,6 +142,65 @@ def _sanitize_custom_timezones(raw: Any) -> list[str]:
     return result
 
 
+def _sanitize_tool_default_entry(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    entry: dict[str, Any] = {}
+    style = raw.get("style")
+    if isinstance(style, dict):
+        entry["style"] = copy.deepcopy(style)
+    text = raw.get("text")
+    if isinstance(text, dict):
+        styling = {k: copy.deepcopy(v) for k, v in text.items() if k != "value"}
+        entry["text"] = styling
+    props = raw.get("props")
+    if isinstance(props, dict):
+        entry["props"] = copy.deepcopy(props)
+    return entry or None
+
+
+def _sanitize_drawing_tool_defaults(raw: Any) -> dict[str, dict[str, Any]] | None:
+    if not isinstance(raw, dict):
+        return None
+    result: dict[str, dict[str, Any]] = {}
+    for tool_type, value in raw.items():
+        if not isinstance(tool_type, str):
+            continue
+        key = tool_type.strip()
+        if not key:
+            continue
+        sanitized = _sanitize_tool_default_entry(value)
+        if sanitized is not None:
+            result[key] = sanitized
+    return result
+
+
+def _sanitize_drawing_tool_templates(raw: Any) -> dict[str, list[dict[str, Any]]] | None:
+    if not isinstance(raw, dict):
+        return None
+    result: dict[str, list[dict[str, Any]]] = {}
+    for tool_type, entries in raw.items():
+        if not isinstance(tool_type, str) or not isinstance(entries, list):
+            continue
+        key = tool_type.strip()
+        if not key:
+            continue
+        by_name: dict[str, dict[str, Any]] = {}
+        for item in entries:
+            if not isinstance(item, dict):
+                continue
+            raw_name = item.get("name")
+            name = raw_name.strip()[:60] if isinstance(raw_name, str) else ""
+            settings = _sanitize_tool_default_entry(item.get("settings"))
+            if name and settings is not None:
+                if name in by_name:
+                    del by_name[name]
+                by_name[name] = {"name": name, "settings": settings}
+        if by_name:
+            result[key] = list(by_name.values())
+    return result
+
+
 def _normalize_preferences(data: Any) -> dict[str, Any]:
     raw = data if isinstance(data, dict) else {}
     chart_config = raw.get("chart_config")
@@ -167,6 +226,8 @@ def _normalize_preferences(data: Any) -> dict[str, Any]:
         "custom_timezones": _sanitize_custom_timezones(raw.get("custom_timezones")),
         "chart_config": copy.deepcopy(chart_config) if isinstance(chart_config, dict) else None,
         "native_indicators": _sanitize_native_indicators(raw.get("native_indicators")),
+        "drawing_tool_defaults": _sanitize_drawing_tool_defaults(raw.get("drawing_tool_defaults")),
+        "drawing_tool_templates": _sanitize_drawing_tool_templates(raw.get("drawing_tool_templates")),
     }
 
 
@@ -190,6 +251,8 @@ def _get_preferences_cached() -> dict[str, Any]:
                 "custom_timezones": [],
                 "chart_config": None,
                 "native_indicators": None,
+                "drawing_tool_defaults": None,
+                "drawing_tool_templates": None,
             },
         )
         normalized = _normalize_preferences(data)
@@ -215,6 +278,8 @@ def save_preferences(
     native_indicators: list[dict[str, Any]] | None = None,
     toolbar_timeframes: list[str] | None = None,
     custom_timeframes: list[str] | None = None,
+    drawing_tool_defaults: dict[str, Any] | None = None,
+    drawing_tool_templates: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     global _preferences_cache
     with _lock:
@@ -224,6 +289,20 @@ def save_preferences(
             if native_indicators is None
             else _sanitize_native_indicators(native_indicators)
         )
+        sanitized_drawing_defaults = (
+            copy.deepcopy(current["drawing_tool_defaults"])
+            if drawing_tool_defaults is None
+            else _sanitize_drawing_tool_defaults(drawing_tool_defaults)
+        )
+        if drawing_tool_defaults is not None and sanitized_drawing_defaults is None:
+            sanitized_drawing_defaults = copy.deepcopy(current["drawing_tool_defaults"])
+        sanitized_drawing_templates = (
+            copy.deepcopy(current["drawing_tool_templates"])
+            if drawing_tool_templates is None
+            else _sanitize_drawing_tool_templates(drawing_tool_templates)
+        )
+        if drawing_tool_templates is not None and sanitized_drawing_templates is None:
+            sanitized_drawing_templates = copy.deepcopy(current["drawing_tool_templates"])
         sanitized_tz = current["timezone"] if timezone is None else _sanitize_timezone(timezone)
         sanitized_custom_tzs = (
             list(current["custom_timezones"])
@@ -266,6 +345,8 @@ def save_preferences(
             "custom_timezones": sanitized_custom_tzs,
             "chart_config": copy.deepcopy(current["chart_config"] if chart_config is None else chart_config),
             "native_indicators": sanitized_native,
+            "drawing_tool_defaults": sanitized_drawing_defaults,
+            "drawing_tool_templates": sanitized_drawing_templates,
         }
         _write_json(PREFERENCES_FILE, payload)
         _preferences_cache = (PREFERENCES_FILE, payload)

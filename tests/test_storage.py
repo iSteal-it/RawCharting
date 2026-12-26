@@ -538,3 +538,96 @@ class StorageTests(unittest.TestCase):
                 self.assertEqual(storage._db.path.name, "rawcharting.db")
             importlib.reload(config)
             importlib.reload(storage)
+
+    def test_drawing_tool_defaults_and_templates_persist_and_reset(self):
+        s = self.store
+        initial = s.get_preferences()
+        self.assertIsNone(initial["drawing_tool_defaults"])
+        self.assertIsNone(initial["drawing_tool_templates"])
+
+        saved = s.save_preferences(
+            "EURUSD",
+            "1h",
+            drawing_tool_defaults={
+                "trendline": {
+                    "style": {"lineColor": "#ff0000", "lineWidth": 3},
+                    "text": {"value": "should not persist", "color": "#00ff00", "size": 14},
+                },
+                "position": {"props": {"riskPercent": 2.5, "accountBalance": 50000}},
+                " ": {"style": {"lineColor": "#000000"}},
+                "broken": "not-a-dict",
+                "empty_tool": {},
+            },
+            drawing_tool_templates={
+                "trendline": [
+                    {"name": "Setup A", "settings": {"style": {"lineColor": "#111111"}}},
+                    {"name": "Setup A", "settings": {"style": {"lineColor": "#222222"}, "text": {"value": "drop me", "bold": True}}},
+                    {"name": "   ", "settings": {"style": {"lineColor": "#333333"}}},
+                ],
+                "box": "invalid",
+            },
+        )
+        self.assertEqual(
+            saved["drawing_tool_defaults"],
+            {
+                "trendline": {
+                    "style": {"lineColor": "#ff0000", "lineWidth": 3},
+                    "text": {"color": "#00ff00", "size": 14},
+                },
+                "position": {"props": {"riskPercent": 2.5, "accountBalance": 50000}},
+            },
+        )
+        self.assertEqual(
+            saved["drawing_tool_templates"],
+            {
+                "trendline": [
+                    {
+                        "name": "Setup A",
+                        "settings": {"style": {"lineColor": "#222222"}, "text": {"bold": True}},
+                    }
+                ]
+            },
+        )
+
+        # Omitting drawing tool fields (None) preserves them, and invalid types do not wipe them.
+        after_other_save = s.save_preferences("GBPUSD", "15m", theme="dark")
+        self.assertEqual(after_other_save["drawing_tool_defaults"], saved["drawing_tool_defaults"])
+        self.assertEqual(after_other_save["drawing_tool_templates"], saved["drawing_tool_templates"])
+
+        after_invalid = s.save_preferences(
+            "GBPUSD",
+            "15m",
+            drawing_tool_defaults="invalid",
+            drawing_tool_templates=[],
+        )
+        self.assertEqual(after_invalid["drawing_tool_defaults"], saved["drawing_tool_defaults"])
+        self.assertEqual(after_invalid["drawing_tool_templates"], saved["drawing_tool_templates"])
+
+        # Resetting one tool keeps other customized tools intact.
+        partial_reset = s.save_preferences(
+            "GBPUSD",
+            "15m",
+            drawing_tool_defaults={"position": {"props": {"riskPercent": 2.5, "accountBalance": 50000}}},
+        )
+        self.assertEqual(
+            partial_reset["drawing_tool_defaults"],
+            {"position": {"props": {"riskPercent": 2.5, "accountBalance": 50000}}},
+        )
+
+        # Resetting the last customized tool or removing the last template persists {}.
+        fully_reset = s.save_preferences(
+            "GBPUSD",
+            "15m",
+            drawing_tool_defaults={},
+            drawing_tool_templates={},
+        )
+        self.assertEqual(fully_reset["drawing_tool_defaults"], {})
+        self.assertEqual(fully_reset["drawing_tool_templates"], {})
+        self.assertEqual(s.get_preferences()["drawing_tool_defaults"], {})
+        self.assertEqual(s.get_preferences()["drawing_tool_templates"], {})
+
+        # Simulate fresh reload by clearing the in-process preferences cache.
+        s._preferences_cache = None
+        reloaded = s.get_preferences()
+        self.assertEqual(reloaded["drawing_tool_defaults"], {})
+        self.assertEqual(reloaded["drawing_tool_templates"], {})

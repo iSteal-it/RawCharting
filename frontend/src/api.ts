@@ -465,6 +465,8 @@ export interface Preferences {
   custom_timezones?: string[];
   chart_config?: Record<string, any> | null;
   native_indicators?: NativeIndicatorPref[] | null;
+  drawing_tool_defaults?: Record<string, any> | null;
+  drawing_tool_templates?: Record<string, any> | null;
 }
 
 export interface AIModelOption {
@@ -866,6 +868,8 @@ export const api = {
       custom_timezones?: string[];
       chart_config?: Record<string, any> | null;
       native_indicators?: NativeIndicatorPref[] | null;
+      drawing_tool_defaults?: Record<string, any> | null;
+      drawing_tool_templates?: Record<string, any> | null;
     },
     keepalive = false,
   ) =>

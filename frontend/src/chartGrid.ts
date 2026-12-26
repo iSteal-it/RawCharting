@@ -276,6 +276,19 @@ export function initGrid(primary:Vela, primaryLine:OhlcStatuslineHandle, current
     const source=cells.find((other,i)=>other!==cell && other.chart && !independent.has(i));
     if(source) syncTools(source);
   }
+  let syncingToolSettings=false;
+  function syncToolSettings(source:Cell,kind:'defaults'|'templates') {
+    if(syncingToolSettings || !source.chart || !cells.includes(source)) return;
+    syncingToolSettings=true;
+    try {
+      const next=kind==='defaults' ? source.chart.drawings.toolDefaults() : source.chart.drawings.toolTemplates();
+      for(const other of cells) {
+        if(other===source || !other.chart) continue;
+        if(kind==='defaults') other.chart.drawings.setToolDefaults(next);
+        else other.chart.drawings.setToolTemplates(next);
+      }
+    } finally { syncingToolSettings=false; }
+  }
   function renderToolOptions() {
     ownSection.hidden=cells.length===1;
     ownList.replaceChildren();
@@ -304,6 +317,8 @@ export function initGrid(primary:Vela, primaryLine:OhlcStatuslineHandle, current
     const chart = c.chart!;
     chart.on('drawing:tool',()=>syncTools(c));
     chart.on('drawing:mode',()=>syncTools(c));
+    chart.on('drawing:defaults',()=>syncToolSettings(c,'defaults'));
+    chart.on('drawing:templates',()=>syncToolSettings(c,'templates'));
     const drive = () => {driver=c;};
     const area = c.frame?.contentDocument?.body ?? c.root;
     if(c!==main) {
@@ -439,6 +454,10 @@ export function initGrid(primary:Vela, primaryLine:OhlcStatuslineHandle, current
       if (root.dataset.status==='Loading…') root.dataset.status='';
       cell.state!.zone='';
       cell.state!.status=null;
+      const savedDefaults=primary.drawings.toolDefaults();
+      const savedTemplates=primary.drawings.toolTemplates();
+      if(Object.keys(savedDefaults).length>0) chart.drawings.setToolDefaults(savedDefaults);
+      if(Object.keys(savedTemplates).length>0) chart.drawings.setToolTemplates(savedTemplates);
       bind(cell);sync();mirror();align(main);inheritTool(cell);
     });
     frame.src='/?'+new URLSearchParams({linkedChart:'1',symbol,tf,theme:s.theme});

@@ -355,6 +355,8 @@ class PreferencesRequest(BaseModel):
     custom_timezones: list[str] | None = None
     chart_config: dict[str, Any] | None = None
     native_indicators: list[dict[str, Any]] | None = None
+    drawing_tool_defaults: dict[str, Any] | None = None
+    drawing_tool_templates: dict[str, Any] | None = None
 
 
 class WatchlistRequest(BaseModel):
@@ -823,6 +825,8 @@ async def save_preferences(req: PreferencesRequest):
         native_indicators=req.native_indicators,
         toolbar_timeframes=req.toolbar_timeframes,
         custom_timeframes=req.custom_timeframes,
+        drawing_tool_defaults=req.drawing_tool_defaults,
+        drawing_tool_templates=req.drawing_tool_templates,
     )
 
 

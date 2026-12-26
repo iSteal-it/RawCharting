@@ -96,6 +96,7 @@ import {
   readImageFileAsSafeDataUrl,
   type RichNoteEditorHandle,
 } from './noteRichEditor';
+import { requestChartSnapshot } from './chartSnapshotBridge';
 import {
   getZonedDateParts,
   initJournalTimezoneControl,
@@ -266,6 +267,7 @@ function bootstrapJournalPage(): void {
     colorBtn: byId<HTMLButtonElement>('jp-color-btn'),
     colorBar: byId<HTMLSpanElement>('jp-color-bar'),
     colorPop: byId<HTMLDivElement>('jp-color-pop'),
+    snapshotBtn: byId<HTMLButtonElement>('jp-snapshot-btn'),
     attachImgBtn: byId<HTMLButtonElement>('jp-attach-img-btn'),
     attachImgInput: byId<HTMLInputElement>('jp-attach-img-input'),
     editor: byId<HTMLDivElement>('jp-editor'),
@@ -2210,8 +2212,10 @@ function bootstrapJournalPage(): void {
     colorBtn: ui.colorBtn,
     colorBar: ui.colorBar,
     colorPop: ui.colorPop,
+    snapshotBtn: ui.snapshotBtn,
     getTitle: () => ui.titleInput.value.trim() || ui.symbolInput.value.trim() || 'Trade Journal',
     isActive: () => currentView === 'journal',
+    onCaptureChartSnapshot: () => requestChartSnapshot(),
     uploadSnapshot: (dataUrl) => api.uploadJournalSnapshot(dataUrl),
     onSaveShortcut: () => {
       void saveActiveEntry({ explicit: true });
@@ -2702,8 +2706,10 @@ function bootstrapJournalPage(): void {
           timeframe: ui.tfInput.value.trim(),
           capturedAt: Date.now(),
         })
-        .then(() => {
-          showAppToast('Image attached to journal entry', 'success', 1300);
+        .then((inserted) => {
+          if (inserted) {
+            showAppToast('Image attached to journal entry', 'success', 1300);
+          }
         });
     });
   });

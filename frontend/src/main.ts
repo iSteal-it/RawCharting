@@ -30,6 +30,7 @@ import { initAIAssistant, type AIAssistantHandle } from './aiAssistant';
 import { flashButtonConfirm, initGlobalButtonFeedback, showAppToast } from './buttonFeedback';
 import { initNewsPanel, type NewsPanelHandle } from './newsPanel';
 import { initNotesPanel, type NotesPanelHandle } from './notesPanel';
+import { registerChartSnapshotResponder } from './chartSnapshotBridge';
 import { initJournalPanel, type JournalPanelHandle } from './journalPanel';
 import { createJournalStore, type JournalStore } from './journalStore';
 import {
@@ -3656,6 +3657,9 @@ async function bootstrap() {
       return null;
     }
   }
+
+  const snapshotResponder = registerChartSnapshotResponder(captureExactChartSnapshot);
+  window.addEventListener('pagehide', () => snapshotResponder.destroy(), { once: true });
 
   chartNoteOverlay = createChartNoteOverlay({
     chartContainer: el.chartContainer,

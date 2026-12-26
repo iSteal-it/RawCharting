@@ -13,6 +13,15 @@ export interface ChartSnapshotCapture {
 const ALLOWED_NOTE_COLORS = new Set<string>(['blue', 'green', 'red', 'amber']);
 const SNAPSHOT_SERVER_URL_RE = /^\/api\/storage\/(?:notes|journal)\/snapshots\/[A-Za-z0-9_-]{4,64}\.(?:png|jpg|jpeg|webp)$/;
 const SNAPSHOT_DATA_URL_RE = /^data:image\/(?:png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=\s]+$/i;
+export const MIN_SNAPSHOT_WIDTH = 160;
+export const MAX_SNAPSHOT_WIDTH = 1600;
+
+export function sanitizeSnapshotWidth(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const n = typeof raw === 'number' ? raw : Number(String(raw).replace(/px$/i, '').trim());
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return Math.round(Math.max(MIN_SNAPSHOT_WIDTH, Math.min(MAX_SNAPSHOT_WIDTH, n)));
+}
 
 export function stripZeroWidth(text: string): string {
   return text.replace(/\u200B/g, '');
@@ -34,12 +43,13 @@ export function formatSnapshotStamp(tsMs: number): string {
 }
 
 export function createSnapshotCardElement(
-  opts: { src: string; symbol: string; timeframe: string; capturedAt: number },
+  opts: { src: string; symbol: string; timeframe: string; capturedAt: number; width?: number | string | null },
   doc: Document = document,
 ): HTMLDivElement {
   const symbol = String(opts.symbol || 'Chart').replace(/\s+/g, ' ').trim().slice(0, 32) || 'Chart';
   const tf = String(opts.timeframe || '').replace(/\s+/g, ' ').trim().slice(0, 16);
   const capturedAt = Number.isFinite(opts.capturedAt) && opts.capturedAt > 0 ? Math.round(opts.capturedAt) : Date.now();
+  const width = sanitizeSnapshotWidth(opts.width);
 
   const card = doc.createElement('div');
   card.className = 'note-snapshot-card';
@@ -47,6 +57,10 @@ export function createSnapshotCardElement(
   card.setAttribute('data-symbol', symbol);
   if (tf) card.setAttribute('data-tf', tf);
   card.setAttribute('data-captured-at', String(capturedAt));
+  if (width !== null) {
+    card.setAttribute('data-width', String(width));
+    card.style.width = `${width}px`;
+  }
   card.setAttribute('contenteditable', 'false');
 
   const head = doc.createElement('div');
@@ -103,8 +117,20 @@ export function createSnapshotCardElement(
   img.setAttribute('draggable', 'false');
   imgWrap.appendChild(img);
 
+  const resizeEast = doc.createElement('div');
+  resizeEast.className = 'note-snapshot-resize note-snapshot-resize-e';
+  resizeEast.setAttribute('data-snap-resize', 'e');
+  resizeEast.setAttribute('title', 'Drag to resize · Double-click to reset size');
+
+  const resizeCorner = doc.createElement('div');
+  resizeCorner.className = 'note-snapshot-resize note-snapshot-resize-se';
+  resizeCorner.setAttribute('data-snap-resize', 'se');
+  resizeCorner.setAttribute('title', 'Drag to resize · Double-click to reset size');
+
   card.appendChild(head);
   card.appendChild(imgWrap);
+  card.appendChild(resizeEast);
+  card.appendChild(resizeCorner);
   return card;
 }
 
@@ -157,7 +183,10 @@ function sanitizeNode(node: Node, doc: Document, inlineOnly: boolean): Node | nu
     const symbol = (el.getAttribute('data-symbol') || 'Chart').slice(0, 32);
     const timeframe = (el.getAttribute('data-tf') || '').slice(0, 16);
     const capturedAt = Number(el.getAttribute('data-captured-at')) || Date.now();
-    return createSnapshotCardElement({ src: safeSrc, symbol, timeframe, capturedAt }, doc);
+    const width =
+      sanitizeSnapshotWidth(el.getAttribute('data-width')) ??
+      sanitizeSnapshotWidth(el.style?.width);
+    return createSnapshotCardElement({ src: safeSrc, symbol, timeframe, capturedAt, width }, doc);
   }
 
   if (!inlineOnly && tag === 'img') {
@@ -572,7 +601,7 @@ export interface RichNoteEditorOptions {
   isActive?: () => boolean;
   onContentChanged?: (reason: 'input' | 'format' | 'todo' | 'snapshot' | 'paste') => void;
   onSaveShortcut?: () => void;
-  onCaptureChartSnapshot?: () => ChartSnapshotCapture | null;
+  onCaptureChartSnapshot?: () => ChartSnapshotCapture | null | Promise<ChartSnapshotCapture | null>;
   uploadSnapshot?: (imageDataUrl: string) => Promise<{ url: string }>;
 }
 
@@ -587,7 +616,7 @@ export interface RichNoteEditorHandle {
   insertImageDataUrl: (
     imageDataUrl: string,
     meta?: { symbol?: string; timeframe?: string; capturedAt?: number },
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   closeColorPopover: () => void;
   destroy: () => void;
 }
@@ -631,6 +660,7 @@ export function attachRichNoteEditor(opts: RichNoteEditorOptions): RichNoteEdito
   const { editor, toolbar, colorBtn, colorBar, colorPop, snapshotBtn } = opts;
   let savedRange: Range | null = null;
   let capturingSnapshot = false;
+  let docVersion = 0;
 
   function syncEmptyAttr(): void {
     editor.classList.toggle('is-empty', isRichEditorEmpty(editor));
@@ -1313,11 +1343,12 @@ export function attachRichNoteEditor(opts: RichNoteEditorOptions): RichNoteEdito
   async function insertImageDataUrl(
     imageDataUrl: string,
     meta?: { symbol?: string; timeframe?: string; capturedAt?: number },
-  ): Promise<void> {
+  ): Promise<boolean> {
     if (!SNAPSHOT_DATA_URL_RE.test(imageDataUrl.trim())) {
       showAppToast('Unsupported image format (use PNG, JPEG, or WebP)', 'warn');
-      return;
+      return false;
     }
+    const expectedDocVersion = docVersion;
     let storedUrl = imageDataUrl;
     const uploader = opts.uploadSnapshot ?? ((url: string) => api.uploadNoteSnapshot(url));
     try {
@@ -1328,6 +1359,7 @@ export function attachRichNoteEditor(opts: RichNoteEditorOptions): RichNoteEdito
     } catch {
       // Fallback to inline safe data URI when backend is unreachable
     }
+    if (docVersion !== expectedDocVersion) return false;
 
     if (isRichEditorEmpty(editor)) {
       editor.innerHTML = '';
@@ -1346,6 +1378,7 @@ export function attachRichNoteEditor(opts: RichNoteEditorOptions): RichNoteEdito
 
     editor.scrollTop = editor.scrollHeight;
     emitChange('snapshot');
+    return true;
   }
 
   async function captureAndAppendSnapshot(): Promise<void> {
@@ -1355,6 +1388,7 @@ export function attachRichNoteEditor(opts: RichNoteEditorOptions): RichNoteEdito
       return;
     }
 
+    const expectedDocVersion = docVersion;
     capturingSnapshot = true;
     if (snapshotBtn) {
       snapshotBtn.disabled = true;
@@ -1362,17 +1396,27 @@ export function attachRichNoteEditor(opts: RichNoteEditorOptions): RichNoteEdito
     }
 
     try {
-      const captured = opts.onCaptureChartSnapshot();
+      let captured: ChartSnapshotCapture | null;
+      try {
+        captured = await opts.onCaptureChartSnapshot();
+      } catch (err) {
+        if (docVersion !== expectedDocVersion) return;
+        const msg = err instanceof Error && err.message ? err.message : 'Could not capture chart snapshot';
+        showAppToast(msg, 'warn');
+        return;
+      }
+      if (docVersion !== expectedDocVersion) return;
       if (!captured || !captured.imageDataUrl) {
         showAppToast('Chart is still loading — wait for candles before taking snapshot', 'warn');
         return;
       }
 
-      await insertImageDataUrl(captured.imageDataUrl, {
+      const inserted = await insertImageDataUrl(captured.imageDataUrl, {
         symbol: captured.symbol,
         timeframe: captured.timeframe,
         capturedAt: captured.capturedAt,
       });
+      if (!inserted) return;
 
       if (snapshotBtn) {
         flashButtonConfirm(snapshotBtn);
@@ -1451,14 +1495,145 @@ export function attachRichNoteEditor(opts: RichNoteEditorOptions): RichNoteEdito
   const onEditorMouseDown = (ev: MouseEvent) => {
     const target = ev.target as HTMLElement | null;
     if (!target) return;
-    if (target.closest('.note-todo-check, .note-snapshot-action, .note-snapshot-img')) {
+    if (target.closest('.note-todo-check, .note-snapshot-action, .note-snapshot-img, .note-snapshot-resize')) {
       ev.preventDefault();
+    }
+  };
+
+  let activeSnapResizeCleanup: (() => void) | null = null;
+
+  const onEditorPointerDown = (ev: PointerEvent) => {
+    if (ev.button !== 0 || editor.getAttribute('contenteditable') === 'false') return;
+    const target = ev.target as HTMLElement | null;
+    const handle = target?.closest<HTMLElement>('.note-snapshot-resize[data-snap-resize]');
+    const card = handle?.closest<HTMLElement>('.note-snapshot-card[data-snapshot="true"]');
+    if (!handle || !card) return;
+
+    ev.preventDefault();
+    ev.stopPropagation();
+
+    activeSnapResizeCleanup?.();
+
+    const pointerId = ev.pointerId;
+    const dir = handle.dataset.snapResize === 'e' ? 'e' : 'se';
+    const img = card.querySelector<HTMLImageElement>('img.note-snapshot-img');
+    const cardRect = card.getBoundingClientRect();
+    const startW = cardRect.width || MIN_SNAPSHOT_WIDTH;
+    const imgRect = img?.getBoundingClientRect();
+    const aspect =
+      img && img.naturalWidth > 0 && img.naturalHeight > 0
+        ? img.naturalWidth / img.naturalHeight
+        : imgRect && imgRect.width > 0 && imgRect.height > 0
+          ? imgRect.width / imgRect.height
+          : 16 / 9;
+
+    const cs = window.getComputedStyle(editor);
+    const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+    const maxEditorW = editor.clientWidth > 0 ? editor.clientWidth - padX : MAX_SNAPSHOT_WIDTH;
+    const maxW = Math.round(Math.max(MIN_SNAPSHOT_WIDTH, Math.min(MAX_SNAPSHOT_WIDTH, maxEditorW)));
+    const prevAttr = card.getAttribute('data-width');
+    const startX = ev.clientX;
+    const startY = ev.clientY;
+    let currentW = Math.round(Math.max(MIN_SNAPSHOT_WIDTH, Math.min(maxW, startW)));
+    let moved = false;
+
+    const cursorClass = dir === 'e' ? 'notes-resizing-snapshot-e' : 'notes-resizing-snapshot-se';
+    card.classList.add('is-resizing');
+    card.setAttribute('data-resize-label', `${currentW}px`);
+    document.body.classList.add('notes-resizing-snapshot', cursorClass);
+    try {
+      handle.setPointerCapture(pointerId);
+    } catch {
+      // ignore pointer capture failures
+    }
+
+    const onMove = (moveEv: PointerEvent) => {
+      if (moveEv.pointerId !== pointerId) return;
+      const dx = moveEv.clientX - startX;
+      const dy = moveEv.clientY - startY;
+      const deltaW =
+        dir === 'se' && Math.abs(dy * aspect) > Math.abs(dx) ? dy * aspect : dx;
+      const nextW = Math.round(Math.max(MIN_SNAPSHOT_WIDTH, Math.min(maxW, startW + deltaW)));
+      moved = moved || Math.abs(nextW - startW) >= 1;
+      currentW = nextW;
+      card.style.width = `${nextW}px`;
+      card.setAttribute('data-resize-label', `${nextW}px`);
+    };
+
+    const finish = (endEv: PointerEvent | null, commit: boolean) => {
+      if (endEv && endEv.pointerId !== pointerId) return;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('blur', onBlur);
+      try {
+        if (handle.hasPointerCapture(pointerId)) {
+          handle.releasePointerCapture(pointerId);
+        }
+      } catch {
+        // ignore release failures
+      }
+      card.classList.remove('is-resizing');
+      card.removeAttribute('data-resize-label');
+      document.body.classList.remove('notes-resizing-snapshot', cursorClass);
+      if (activeSnapResizeCleanup === cancelCleanup) {
+        activeSnapResizeCleanup = null;
+      }
+      if (!commit) {
+        if (prevAttr) card.style.width = `${prevAttr}px`;
+        else card.style.width = '';
+        return;
+      }
+      if (moved) {
+        const finalW = sanitizeSnapshotWidth(currentW);
+        const roundedStartW = Math.round(startW);
+        if (finalW !== null) {
+          if (prevAttr === null && finalW === roundedStartW) {
+            card.style.width = '';
+          } else if (String(finalW) !== prevAttr) {
+            card.setAttribute('data-width', String(finalW));
+            card.style.width = `${finalW}px`;
+            emitChange('snapshot');
+          }
+        }
+      }
+    };
+
+    const onUp = (upEv: PointerEvent) => finish(upEv, true);
+    const onCancel = (cancelEv: PointerEvent) => finish(cancelEv, false);
+    const onBlur = () => finish(null, false);
+    const cancelCleanup = () => finish(null, false);
+    activeSnapResizeCleanup = cancelCleanup;
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('blur', onBlur);
+  };
+
+  const onEditorDoubleClick = (ev: MouseEvent) => {
+    if (editor.getAttribute('contenteditable') === 'false') return;
+    const target = ev.target as HTMLElement | null;
+    const handle = target?.closest<HTMLElement>('.note-snapshot-resize[data-snap-resize]');
+    const card = handle?.closest<HTMLElement>('.note-snapshot-card[data-snapshot="true"]');
+    if (!handle || !card) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (card.hasAttribute('data-width') || card.style.width) {
+      card.removeAttribute('data-width');
+      card.style.width = '';
+      emitChange('snapshot');
+      showAppToast('Snapshot size reset', 'neutral', 1100);
     }
   };
 
   const onEditorClick = (ev: MouseEvent) => {
     const target = ev.target as HTMLElement | null;
     if (!target) return;
+
+    if (target.closest('.note-snapshot-resize')) {
+      return;
+    }
 
     const snapBtn = target.closest<HTMLElement>('.note-snapshot-action[data-snap-action]');
     const snapImg = target.closest<HTMLElement>('.note-snapshot-img');
@@ -1696,6 +1871,8 @@ export function attachRichNoteEditor(opts: RichNoteEditorOptions): RichNoteEdito
   snapshotBtn?.addEventListener('click', onSnapshotBtnClick);
   document.addEventListener('click', onDocClick);
   editor.addEventListener('mousedown', onEditorMouseDown);
+  editor.addEventListener('pointerdown', onEditorPointerDown);
+  editor.addEventListener('dblclick', onEditorDoubleClick);
   editor.addEventListener('click', onEditorClick);
   editor.addEventListener('keydown', onEditorKeyDown);
   editor.addEventListener('input', onEditorInput);
@@ -1706,6 +1883,8 @@ export function attachRichNoteEditor(opts: RichNoteEditorOptions): RichNoteEdito
 
   return {
     setHtml(rawHtml: string) {
+      activeSnapResizeCleanup?.();
+      docVersion += 1;
       editor.innerHTML = sanitizeNoteHtml(rawHtml || '');
       normalizeTodos();
       syncEmptyAttr();
@@ -1726,6 +1905,7 @@ export function attachRichNoteEditor(opts: RichNoteEditorOptions): RichNoteEdito
     insertImageDataUrl,
     closeColorPopover,
     destroy() {
+      activeSnapResizeCleanup?.();
       toolbar.removeEventListener('mousedown', onToolbarMouseDown);
       toolbar.removeEventListener('click', onToolbarClick);
       colorBtn.removeEventListener('click', onColorBtnClick);
@@ -1733,6 +1913,8 @@ export function attachRichNoteEditor(opts: RichNoteEditorOptions): RichNoteEdito
       snapshotBtn?.removeEventListener('click', onSnapshotBtnClick);
       document.removeEventListener('click', onDocClick);
       editor.removeEventListener('mousedown', onEditorMouseDown);
+      editor.removeEventListener('pointerdown', onEditorPointerDown);
+      editor.removeEventListener('dblclick', onEditorDoubleClick);
       editor.removeEventListener('click', onEditorClick);
       editor.removeEventListener('keydown', onEditorKeyDown);
       editor.removeEventListener('input', onEditorInput);

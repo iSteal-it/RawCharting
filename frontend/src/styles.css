@@ -8179,12 +8179,106 @@ html.dark .notes-editor [data-note-color="amber"] { color: #fbbf24; }
 }
 
 .notes-editor .note-snapshot-card {
+  position: relative;
+  max-width: 100%;
   margin: 8px 0;
   border: 1px solid var(--border);
   border-radius: 8px;
   overflow: hidden;
   background: var(--bg-panel);
   user-select: none;
+}
+
+.notes-editor .note-snapshot-card.is-resizing {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(41, 98, 255, 0.16);
+}
+
+.notes-editor .note-snapshot-card.is-resizing::after {
+  content: attr(data-resize-label);
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  z-index: 6;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.82);
+  color: #f8fafc;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.3;
+  pointer-events: none;
+}
+
+.notes-editor .note-snapshot-resize {
+  position: absolute;
+  z-index: 5;
+  touch-action: none;
+}
+
+.notes-editor .note-snapshot-resize-e {
+  top: 32px;
+  right: 0;
+  bottom: 14px;
+  width: 7px;
+  cursor: ew-resize;
+}
+
+.notes-editor .note-snapshot-resize-se {
+  right: 0;
+  bottom: 0;
+  width: 16px;
+  height: 16px;
+  cursor: nwse-resize;
+  border-radius: 0 0 7px 0;
+  background: linear-gradient(
+    135deg,
+    transparent 45%,
+    rgba(100, 116, 139, 0.55) 45%,
+    rgba(100, 116, 139, 0.55) 55%,
+    transparent 55%,
+    transparent 70%,
+    rgba(100, 116, 139, 0.55) 70%,
+    rgba(100, 116, 139, 0.55) 80%,
+    transparent 80%
+  );
+  opacity: 0.65;
+  transition: opacity 0.12s ease, background-color 0.12s ease;
+}
+
+.notes-editor .note-snapshot-card:hover .note-snapshot-resize-se,
+.notes-editor .note-snapshot-card.is-resizing .note-snapshot-resize-se {
+  opacity: 1;
+  background-color: rgba(41, 98, 255, 0.1);
+}
+
+html.dark .notes-editor .note-snapshot-resize-se {
+  background: linear-gradient(
+    135deg,
+    transparent 45%,
+    rgba(148, 163, 184, 0.65) 45%,
+    rgba(148, 163, 184, 0.65) 55%,
+    transparent 55%,
+    transparent 70%,
+    rgba(148, 163, 184, 0.65) 70%,
+    rgba(148, 163, 184, 0.65) 80%,
+    transparent 80%
+  );
+}
+
+body.notes-resizing-snapshot,
+body.notes-resizing-snapshot * {
+  user-select: none !important;
+}
+
+body.notes-resizing-snapshot-e,
+body.notes-resizing-snapshot-e * {
+  cursor: ew-resize !important;
+}
+
+body.notes-resizing-snapshot-se,
+body.notes-resizing-snapshot-se * {
+  cursor: nwse-resize !important;
 }
 
 html.dark .notes-editor .note-snapshot-card {
@@ -8266,6 +8360,11 @@ html.dark .notes-editor .note-snapshot-card {
   border-radius: 5px;
   cursor: zoom-in;
   background: var(--bg-root);
+}
+
+.notes-editor .note-snapshot-card[data-width] .note-snapshot-img {
+  height: auto;
+  max-height: none;
 }
 
 .notes-snapshot-viewer {
@@ -8419,7 +8518,8 @@ html.dark .chart-note-card {
 .chart-note-card:not(.is-editing) .cnc-toolbar-wrap,
 .chart-note-card:not(.is-editing) .cnc-fmt-toggle,
 .chart-note-card:not(.is-editing) .cnc-done-btn,
-.chart-note-card:not(.is-editing) .note-snapshot-action.danger {
+.chart-note-card:not(.is-editing) .note-snapshot-action.danger,
+.chart-note-card:not(.is-editing) .note-snapshot-resize {
   display: none;
 }
 
@@ -10116,6 +10216,7 @@ html.dark .jp-entry-card.active {
   padding: 8px 12px;
 }
 
+.notes-tb-btn.jp-snapshot-btn,
 .jp-attach-img-btn {
   padding: 0 7px;
   border-color: var(--border);
@@ -10136,8 +10237,14 @@ html.dark .jp-entry-card.active {
   line-height: 1.62;
 }
 
+.jp-editor .note-snapshot-card {
+  width: 320px;
+  max-width: 100%;
+}
+
 .jp-editor .note-snapshot-img {
-  max-height: 360px;
+  height: auto;
+  max-height: none;
 }
 
 /* Analytics & Calendar View */

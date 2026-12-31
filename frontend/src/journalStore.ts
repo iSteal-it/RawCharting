@@ -2998,6 +2998,7 @@ export type JournalStoreEventReason =
   | 'delete'
   | 'external'
   | 'settings'
+  | 'sync_status'
   | 'mt5_sync'
   | 'journals';
 
@@ -3050,6 +3051,44 @@ export interface JournalStore {
   syncFromServer: (journalId?: string) => Promise<void>;
   subscribe: (cb: (entries: JournalEntry[], reason: JournalStoreEventReason) => void) => () => void;
   destroy: () => void;
+}
+
+const SYNC_DAY_MS = 86_400_000;
+
+export function computeMt5SyncFromMs(
+  startDateMs: number,
+  lastSyncedAt: number | null | undefined,
+  forceFull: boolean,
+  nowMs = Date.now(),
+): { fromMs: number; incremental: boolean } {
+  if (
+    forceFull ||
+    typeof lastSyncedAt !== 'number' ||
+    !Number.isFinite(lastSyncedAt) ||
+    lastSyncedAt <= 0
+  ) {
+    return { fromMs: startDateMs, incremental: false };
+  }
+  const windowStart = Math.min(nowMs - SYNC_DAY_MS, lastSyncedAt) - SYNC_DAY_MS;
+  const fromMs = Math.max(startDateMs, windowStart);
+  return { fromMs, incremental: fromMs > startDateMs };
+}
+
+function cashflowDedupeKey(op: Mt5BalanceOperation): string {
+  if (op.deal_ticket) return `t:${op.deal_ticket}`;
+  return `f:${op.time_ms}|${op.op_type}|${op.amount}|${op.comment ?? ''}`;
+}
+
+export function mergeBalanceOperations(
+  existing: Mt5BalanceOperation[],
+  incoming: Mt5BalanceOperation[],
+): Mt5BalanceOperation[] {
+  const byKey = new Map<string, Mt5BalanceOperation>();
+  for (const op of existing) byKey.set(cashflowDedupeKey(op), op);
+  for (const op of incoming) byKey.set(cashflowDedupeKey(op), op);
+  return Array.from(byKey.values()).sort(
+    (a, b) => a.time_ms - b.time_ms || a.deal_ticket - b.deal_ticket,
+  );
 }
 
 export function createJournalStore(editing:()=>boolean = ()=>false): JournalStore {
@@ -3423,6 +3462,8 @@ export function createJournalStore(editing:()=>boolean = ()=>false): JournalStor
       throw new Error('This journal is locked to a different MT5 account.');
     }
     const prev = bucket.settings.accounts[accountKey];
+    const startDateChanged =
+      patch.start_date_ms !== undefined && patch.start_date_ms !== prev?.start_date_ms;
     const nextCfg: JournalAccountConfig = {
       account_key: accountKey,
       broker_name: patch.broker_name ?? prev?.broker_name ?? '',
@@ -3449,7 +3490,11 @@ export function createJournalStore(editing:()=>boolean = ()=>false): JournalStor
       end_mode: patch.end_mode ?? prev?.end_mode ?? 'present',
       end_date_ms: patch.end_date_ms !== undefined ? patch.end_date_ms : (prev?.end_date_ms ?? null),
       last_synced_at:
-        patch.last_synced_at !== undefined ? patch.last_synced_at : (prev?.last_synced_at ?? null),
+        patch.last_synced_at !== undefined
+          ? patch.last_synced_at
+          : startDateChanged
+            ? null
+            : (prev?.last_synced_at ?? null),
     };
     bucket.settings = {
       ...bucket.settings,
@@ -3619,7 +3664,7 @@ export function createJournalStore(editing:()=>boolean = ()=>false): JournalStor
 
   async function syncActiveAccountFromMt5(
     mt5Status: Mt5Status | null,
-    _opts?: { force?: boolean },
+    opts?: { force?: boolean },
   ) {
     const accountKey = deriveMt5AccountKey(mt5Status);
     if (!mt5Status?.connected || !accountKey) {
@@ -3635,7 +3680,7 @@ export function createJournalStore(editing:()=>boolean = ()=>false): JournalStor
     if (pending) return pending;
 
     const run = async () => {
-      emit('settings');
+      emit('sync_status');
       try {
         const bucket = ensureBucket(targetJid);
         if (!bucket.settings.accounts[accountKey]) {
@@ -3692,8 +3737,16 @@ export function createJournalStore(editing:()=>boolean = ()=>false): JournalStor
           return { status: 'needs_start_date' as const, accountKey };
         }
 
-        const fromMs = activeCfg.start_date_ms;
-        const toMs = Date.now() + 60_000;
+        const startDateMs = activeCfg.start_date_ms;
+        const hasCachedCashflows = Boolean(bucket.cashflowsByAccount[accountKey]);
+        const nowMs = Date.now();
+        const { fromMs, incremental } = computeMt5SyncFromMs(
+          startDateMs,
+          activeCfg.last_synced_at,
+          Boolean(opts?.force) || !hasCachedCashflows,
+          nowMs,
+        );
+        const toMs = nowMs + 60_000;
 
         const hist = await api.getTradeHistory('*', fromMs, toMs, true, undefined, mt5Status.journal_terminal);
         const readAt = Date.now();
@@ -3717,7 +3770,7 @@ export function createJournalStore(editing:()=>boolean = ()=>false): JournalStor
           }),
         );
 
-        if (bucket.settings.accounts[accountKey]?.start_date_ms !== fromMs) {
+        if (bucket.settings.accounts[accountKey]?.start_date_ms !== startDateMs) {
           throw Error('Journal start changed during sync. Sync again.');
         }
         if(buckets.get(targetJid)!==bucket)throw Error('Journal changed. Sync again.');
@@ -3729,26 +3782,53 @@ export function createJournalStore(editing:()=>boolean = ()=>false): JournalStor
           trades: payloads,
           known_revision: snapshots.get(beforeSync)?.revision,
           cashflows: ops,
+          merge_cashflows: incremental,
           equity: typeof hist.account_equity === 'number' && Number.isFinite(hist.account_equity)
             ? {time: readAt, val: hist.account_equity} : undefined,
           prune_stale_open: true,
         });
 
-        if(bucket.entries!==beforeSync || buckets.get(targetJid)!==bucket || bucket.settings.accounts[accountKey]?.start_date_ms!==fromMs){
+        if(bucket.entries!==beforeSync || buckets.get(targetJid)!==bucket || bucket.settings.accounts[accountKey]?.start_date_ms!==startDateMs){
           throw Error('Journal changed during sync. Sync again.');
         }
         const previousOps=bucket.cashflowsByAccount[accountKey] ?? emptyOps;
-        if(previousOps.length!==ops.length || JSON.stringify(previousOps)!==JSON.stringify(ops)){
-          bucket.cashflowsByAccount = {...bucket.cashflowsByAccount, [accountKey]:ops};
+        const nextOps = incremental ? mergeBalanceOperations(previousOps, ops) : ops;
+        if(previousOps.length!==nextOps.length || JSON.stringify(previousOps)!==JSON.stringify(nextOps)){
+          bucket.cashflowsByAccount = {...bucket.cashflowsByAccount, [accountKey]:nextOps};
         }
         mergeServerEntries(targetJid, bucket, synced);
         captureEquity(targetJid, accountKey, hist.account_equity, readAt);
         // Keep only a compact, per-journal reference to the last successful broker read.
         try {
-          const deals = payloads.filter(p => p.status !== 'open').map(p => [p.source_trade_id, p.pnl]);
-          localStorage.setItem(profileKey('rawcharting.journal.audit.' + targetJid), JSON.stringify({
-            accountKey, fromMs, toMs, deals, at: Date.now(),
-          }));
+          const auditKey = profileKey('rawcharting.journal.audit.' + targetJid);
+          const deals = payloads.filter(p => p.status !== 'open').map(p => [p.source_trade_id, p.pnl] as [string, number | null]);
+          if (!incremental) {
+            localStorage.setItem(auditKey, JSON.stringify({
+              accountKey, fromMs, toMs, deals, at: Date.now(),
+            }));
+          } else {
+            const rawPrev = localStorage.getItem(auditKey);
+            const prev = rawPrev ? JSON.parse(rawPrev) as {
+              accountKey?: string; fromMs?: number; toMs?: number; deals?: [string, number | null][];
+            } : null;
+            if (
+              prev?.accountKey === accountKey &&
+              prev.fromMs === startDateMs &&
+              typeof prev.toMs === 'number' &&
+              prev.toMs >= fromMs &&
+              Array.isArray(prev.deals)
+            ) {
+              const mergedDeals = new Map<string, number | null>(prev.deals);
+              for (const [sid, pnl] of deals) mergedDeals.set(sid, pnl);
+              localStorage.setItem(auditKey, JSON.stringify({
+                accountKey,
+                fromMs: startDateMs,
+                toMs: Math.max(prev.toMs, toMs),
+                deals: Array.from(mergedDeals.entries()),
+                at: Date.now(),
+              }));
+            }
+          }
         } catch { /* Sync still works if browser storage is full. */ }
 
         await saveAccountConfig(
@@ -3786,7 +3866,7 @@ export function createJournalStore(editing:()=>boolean = ()=>false): JournalStor
         };
       } finally {
         syncs.delete(targetJid);
-        emit('settings');
+        emit('sync_status');
       }
     };
 

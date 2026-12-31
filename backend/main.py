@@ -508,6 +508,7 @@ class JournalMt5SyncRequest(BaseModel):
     trades: list[dict[str, Any]] = Field(default_factory=list)
     prune_stale_open: bool = False
     cashflows: list[dict] | None = None
+    merge_cashflows: bool = False
     equity: dict | None = None
     known_revision: str | None = None
 
@@ -1181,7 +1182,8 @@ def sync_mt5_journal(
             req.trades,
             terminal_path=req.terminal_path,
             prune_stale_open=req.prune_stale_open,
-            cashflows=req.cashflows, equity=req.equity, known_revision=req.known_revision,
+            cashflows=req.cashflows, merge_cashflows=req.merge_cashflows,
+            equity=req.equity, known_revision=req.known_revision,
             journal_id=req.journal_id or journal_id,
         )
     except ValueError as exc:

@@ -2902,7 +2902,7 @@ def bulk_sync_mt5_journal_entries(
     *,
     terminal_path: str = "",
     prune_stale_open: bool = False,
-    cashflows=None, equity=None, known_revision=None,
+    cashflows=None, merge_cashflows: bool = False, equity=None, known_revision=None,
     journal_id: str | None = None,
 ) -> dict[str, Any]:
     """Atomically upsert MT5 trades for an account while preserving user notes, ratings, and tags."""
@@ -2915,7 +2915,8 @@ def bulk_sync_mt5_journal_entries(
 
         now_ms = int(time.time() * 1000)
 
-        _save_account_history(jid, clean_acct, cashflows, [equity] if equity else [])
+        _save_account_history(jid, clean_acct, cashflows, [equity] if equity else [],
+                              merge_cashflows=merge_cashflows)
         # Load full bodies indexed by id and source_trade_id for this account.
         by_id: dict[str, dict[str, Any]] = {}
         by_source_id: dict[str, dict[str, Any]] = {}
@@ -3154,16 +3155,43 @@ def _dashboard_snapshot(jid):
     return {"revision": revision, "summary": {**totals, "account": account, "start": start, "end": end}}
 
 
-def _save_account_history(jid, account, cashflows=None, points=()):
+def _cashflow_dedupe_key(op):
+    ticket = _opt_int(op.get("deal_ticket"))
+    if ticket:
+        return ("ticket", ticket)
+    return (
+        "fallback",
+        _opt_int(op.get("time_ms")) or 0,
+        str(op.get("op_type") or ""),
+        _opt_float(op.get("amount")) or 0.0,
+        str(op.get("comment") or ""),
+    )
+
+
+def _save_account_history(jid, account, cashflows=None, points=(), *, merge_cashflows=False):
     if cashflows is not None:
         if any(_opt_float(op.get("amount")) is None or _opt_int(op.get("time_ms")) is None
                for op in cashflows):
             raise ValueError("Invalid cash flow")
-        signature = hashlib.sha256(encode([account, cashflows]).encode()).hexdigest()
+        if merge_cashflows:
+            existing_ops = [json.loads(row[0]) for row in _db.run(
+                "SELECT payload FROM cashflows WHERE journal=? AND account=? ORDER BY ordinal", (jid, account))]
+            merged_by_key = {}
+            for op in existing_ops:
+                merged_by_key[_cashflow_dedupe_key(op)] = op
+            for op in cashflows:
+                merged_by_key[_cashflow_dedupe_key(op)] = op
+            effective_cashflows = sorted(
+                merged_by_key.values(),
+                key=lambda op: (_opt_int(op.get("time_ms")) or 0, _opt_int(op.get("deal_ticket")) or 0),
+            )
+        else:
+            effective_cashflows = cashflows
+        signature = hashlib.sha256(encode([account, effective_cashflows]).encode()).hexdigest()
         if signature != _db.get("flows:" + jid):
             _db.run("DELETE FROM cashflows WHERE journal=? AND account=?", (jid, account))
             _db.local.connection.executemany("INSERT INTO cashflows VALUES(?,?,?,?)",
-                ((jid, account, i, encode(op)) for i, op in enumerate(cashflows)))
+                ((jid, account, i, encode(op)) for i, op in enumerate(effective_cashflows)))
             _db.put("flows:" + jid, signature)
     for point in points:
         ts, val = _opt_int(point.get("time")), _opt_float(point.get("val"))

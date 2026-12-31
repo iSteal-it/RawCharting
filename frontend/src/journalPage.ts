@@ -1440,7 +1440,128 @@ function bootstrapJournalPage(): void {
   let editorRecord:JournalEntry|null=null;
   let editorJournal=store.getActiveJournalId();
   let newEntryRequested=false;
+  let pendingWorkspaceReload = false;
+  let editorBlurTimer: number | null = null;
+  const workspaceEl = document.querySelector<HTMLElement>('.jp-workspace');
+
+  function isEditorFocused(): boolean {
+    const active = document.activeElement;
+    if (!active || !workspaceEl || !workspaceEl.contains(active)) return false;
+    const tag = active.tagName;
+    return (
+      tag === 'INPUT' ||
+      tag === 'TEXTAREA' ||
+      tag === 'SELECT' ||
+      (active as HTMLElement).isContentEditable ||
+      ui.editor.contains(active)
+    );
+  }
+
+  function setInputIfUnfocused(input: HTMLInputElement, value: string): void {
+    if (document.activeElement !== input && input.value !== value) {
+      input.value = value;
+    }
+  }
+
+  function patchBrokerFieldsInPlace(next: JournalEntry): void {
+    editorRecord = next;
+    hydrating = true;
+    try {
+      activeAccountKey = next.account_key || '';
+      activeAccountCurrency = next.account_currency || '';
+      activeDigits = next.digits ?? null;
+      activePipRule = next.pip_rule;
+      activeGrossProfit = next.gross_profit ?? null;
+      activeCommission = next.commission ?? null;
+      activeSwap = next.swap ?? null;
+      activeFee = next.fee ?? null;
+      activeReason = next.reason || '';
+      activePositionId = next.position_id ?? null;
+      activeCreatedAt = typeof next.created_at === 'number' ? next.created_at : undefined;
+      activeSource = next.source || 'manual';
+      activeSourceTradeId = next.source_trade_id || '';
+      activeSide = next.side || '';
+      activeStatus = next.status || 'planned';
+      outcomeManuallySelected =
+        activeStatus === 'win' || activeStatus === 'loss' || activeStatus === 'breakeven';
+
+      setInputIfUnfocused(ui.symbolInput, next.symbol || '');
+
+      const tz = getDisplayTimeZone();
+      editorDisplayedTz = tz;
+      const openTs = next.open_time || next.traded_at || Date.now();
+      const closeTs =
+        next.close_time ??
+        (next.status !== 'open' && next.status !== 'planned' ? (next.traded_at || null) : null);
+      loadedOpenTimeMs = openTs;
+      loadedCloseTimeMs = closeTs;
+      const openVal = toDateTimeLocalInputValue(openTs, tz);
+      const closeVal = closeTs ? toDateTimeLocalInputValue(closeTs, tz) : '';
+      if (document.activeElement !== ui.openTimeInput) {
+        if (ui.openTimeInput.value !== openVal) ui.openTimeInput.value = openVal;
+        loadedOpenInputVal = openVal;
+      }
+      if (document.activeElement !== ui.closeTimeInput) {
+        if (ui.closeTimeInput.value !== closeVal) ui.closeTimeInput.value = closeVal;
+        loadedCloseInputVal = closeVal;
+      }
+
+      setInputIfUnfocused(ui.lotsInput, next.lots !== null && next.lots !== undefined ? String(next.lots) : '');
+      const pipsVal = next.pip_manual
+        ? next.pips ?? null
+        : computeTradePips({
+            symbol: next.symbol,
+            side: next.side,
+            entry_price: next.entry_price,
+            exit_price: next.exit_price,
+            pip_rule: activePipRule,
+            overrides: store.getSettings().pip_overrides,
+          });
+      if (!pipsManuallyEdited) {
+        setInputIfUnfocused(ui.pipsInput, pipsVal !== null ? String(pipsVal) : '');
+      }
+      lastAutoPips = pipsVal;
+      pipsManuallyEdited = !!next.pip_manual;
+
+      setInputIfUnfocused(ui.entryInput, formatJournalPrice(next.entry_price, next.digits, next.symbol));
+      setInputIfUnfocused(ui.exitInput, formatJournalPrice(next.exit_price, next.digits, next.symbol));
+      setInputIfUnfocused(ui.slInput, formatJournalPrice(next.sl_price, next.digits, next.symbol));
+      setInputIfUnfocused(ui.tpInput, formatJournalPrice(next.tp_price, next.digits, next.symbol));
+      setInputIfUnfocused(ui.pnlInput, next.pnl !== null && next.pnl !== undefined ? String(next.pnl) : '');
+      if (!rrManuallyEdited) {
+        setInputIfUnfocused(ui.rrInput, next.rr !== null && next.rr !== undefined ? String(next.rr) : '');
+        lastAutoRR = next.rr ?? null;
+      }
+
+      syncSideButtons();
+      syncOutcomeButtons();
+      syncStatusUI();
+      refreshDynamicPlaceholders();
+      renderEntriesSidebar();
+    } finally {
+      hydrating = false;
+    }
+  }
+
+  workspaceEl?.addEventListener('focusout', () => {
+    if (!pendingWorkspaceReload) return;
+    if (editorBlurTimer !== null) window.clearTimeout(editorBlurTimer);
+    editorBlurTimer = window.setTimeout(() => {
+      editorBlurTimer = null;
+      if (!pendingWorkspaceReload || isEditorFocused() || isDirty || newEntryRequested) return;
+      pendingWorkspaceReload = false;
+      const scoped = getScopedEntries(true);
+      const current = activeEntryId
+        ? scoped.find((e) => e.id === activeEntryId) ?? scoped[0] ?? null
+        : scoped[0] ?? null;
+      if (current !== editorRecord || (!current && activeEntryId)) {
+        loadEntryIntoWorkspace(current);
+      }
+    }, 0);
+  });
+
   function loadEntryIntoWorkspace(draft: JournalEntrySavePayload | JournalEntry | null): void {
+    pendingWorkspaceReload = false;
     newEntryRequested=false;
     editorJournal=store.getActiveJournalId();
     editorRecord=draft?.id ? store.getEntry(draft.id) : null;
@@ -2902,6 +3023,10 @@ function bootstrapJournalPage(): void {
 
   // ---------------- Store Sync ----------------
   store.subscribe((_entries, reason) => {
+    if (reason === 'sync_status') {
+      syncAccountBarUI();
+      return;
+    }
     bookControls.sync();
     syncAccountBarUI();
     syncFieldSettingsUI();
@@ -2928,7 +3053,21 @@ function bootstrapJournalPage(): void {
           ? scoped.find((e) => e.id === activeEntryId) ?? scoped[0] ?? null
           : scoped[0] ?? null;
         if (current !== editorRecord || (!current && activeEntryId)) {
-          loadEntryIntoWorkspace(current);
+          if (
+            reason === 'mt5_sync' &&
+            current &&
+            editorRecord &&
+            current.id === editorRecord.id &&
+            current.id === activeEntryId &&
+            current.source === 'mt5'
+          ) {
+            patchBrokerFieldsInPlace(current);
+          } else if (isEditorFocused()) {
+            pendingWorkspaceReload = true;
+            renderEntriesSidebar();
+          } else {
+            loadEntryIntoWorkspace(current);
+          }
         } else {
           renderEntriesSidebar();
         }

@@ -1035,3 +1035,97 @@ test('computeJournalAnalytics collapses shared Setup legs into one unit and bypa
   const setupSim = whatIf.simulate([lossLegA, lossLegB, nextWin], 'UTC', { losses: 2 }, true);
   assert.equal(setupSim.kept.length, 3); // Setup 1 counts as 1 loss, so w1 is kept
 });
+
+test('incremental MT5 sync computes safe window, merges cashflows, and keeps audit consistent', async (t) => {
+  const { computeMt5SyncFromMs, mergeBalanceOperations } = await vite.ssrLoadModule('/src/journalStore.ts');
+  const day = 86_400_000;
+  const start = Date.UTC(2026, 0, 5);
+  const now = Date.UTC(2026, 1, 10, 12);
+
+  // First sync or forced full sync always reads from start_date_ms.
+  assert.deepEqual(computeMt5SyncFromMs(start, null, false, now), { fromMs: start, incremental: false });
+  assert.deepEqual(computeMt5SyncFromMs(start, now - 20_000, true, now), { fromMs: start, incremental: false });
+
+  // Recent sync uses a 48h window (covers today + yesterday across all timezones).
+  assert.deepEqual(computeMt5SyncFromMs(start, now - 20_000, false, now), {
+    fromMs: now - 2 * day,
+    incremental: true,
+  });
+
+  // Offline 5-day gap starts 1 day before last_synced_at so no closed trades are missed.
+  const fiveDaysAgo = now - 5 * day;
+  assert.deepEqual(computeMt5SyncFromMs(start, fiveDaysAgo, false, now), {
+    fromMs: fiveDaysAgo - day,
+    incremental: true,
+  });
+
+  // Clamped to start_date_ms when journal is younger than 48h.
+  const recentStart = now - day;
+  assert.deepEqual(computeMt5SyncFromMs(recentStart, now - 10_000, false, now), {
+    fromMs: recentStart,
+    incremental: false,
+  });
+
+  // Balance operation merging keeps older deposits, updates overlapping tickets, and sorts.
+  const op1 = { id: '1', deal_ticket: 1, order_ticket: 0, deal_type: 2, op_type: 'deposit', label: 'Deposit', time_ms: 1000, amount: 500, profit: 500, comment: 'a' };
+  const op2Old = { id: '2', deal_ticket: 2, order_ticket: 0, deal_type: 2, op_type: 'withdrawal', label: 'Withdrawal', time_ms: 2000, amount: -50, profit: -50, comment: 'old' };
+  const op2New = { ...op2Old, amount: -55, profit: -55, comment: 'updated' };
+  const op3 = { id: '3', deal_ticket: 3, order_ticket: 0, deal_type: 2, op_type: 'deposit', label: 'Deposit', time_ms: 3000, amount: 100, profit: 100, comment: 'c' };
+  assert.deepEqual(mergeBalanceOperations([op1, op2Old], [op3, op2New]), [op1, op2New, op3]);
+
+  // End-to-end store sync: full sync first, then incremental sync uses narrowed from_ms + merge_cashflows=true.
+  const store = setup(t);
+  const status = { connected: true, account_login: 12, server: 'demo', journal_terminal: 'C:/T/terminal64.exe' };
+  store.getSettings().mt5_binding = { path: status.journal_terminal, account_key: '12|demo' };
+  store.getSettings().accounts['12|demo'] = { start_date_ms: start, last_synced_at: null };
+  const seen = [];
+  let syncCalls = 0;
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (url.startsWith('/api/trade-history')) {
+      const fromMs = Number(new URL(url, 'http://localhost').searchParams.get('from_ms'));
+      seen.push({ type: 'history', fromMs });
+      return Response.json({
+        account_login: 12,
+        server: 'demo',
+        open_positions: [],
+        closed_trades: [],
+        balance_operations: syncCalls === 0 ? [op1, op2Old] : [op2New, op3],
+      });
+    }
+    if (url.endsWith('/sync-mt5')) {
+      const body = JSON.parse(init.body);
+      syncCalls += 1;
+      seen.push({ type: 'sync', merge: body.merge_cashflows });
+      return Response.json({ entries: [], unchanged: false, created: 0, updated: 0 });
+    }
+    if (url.endsWith('/settings')) {
+      return Response.json(store.getSettings());
+    }
+    return Response.json({}, { status: 503 });
+  });
+
+  // First sync has no last_synced_at -> full scan from start_date_ms.
+  await store.syncActiveAccountFromMt5(status);
+  assert.equal(seen[0].fromMs, start);
+  assert.equal(seen[1].merge, false);
+  assert.deepEqual(store.getBalanceOps('12|demo').map((o) => o.deal_ticket), [1, 2]);
+
+  // Second (auto) sync is incremental, sends merge_cashflows=true, and preserves op1.
+  await store.syncActiveAccountFromMt5(status);
+  assert.ok(seen[2].fromMs > start);
+  assert.equal(seen[3].merge, true);
+  assert.deepEqual(store.getBalanceOps('12|demo'), [op1, op2New, op3]);
+
+  // Forced manual sync reverts to full scan from start_date_ms with merge_cashflows=false.
+  await store.syncActiveAccountFromMt5(status, { force: true });
+  assert.equal(seen[4].fromMs, start);
+  assert.equal(seen[5].merge, false);
+
+  // Moving start_date_ms earlier clears last_synced_at so even an unforced autosync does a full scan.
+  const earlierStart = start - 5 * day;
+  await store.saveAccountConfig('12|demo', { start_date_ms: earlierStart });
+  assert.equal(store.getAccountConfig('12|demo').last_synced_at, null);
+  await store.syncActiveAccountFromMt5(status);
+  assert.equal(seen[6].fromMs, earlierStart);
+  assert.equal(seen[7].merge, false);
+});

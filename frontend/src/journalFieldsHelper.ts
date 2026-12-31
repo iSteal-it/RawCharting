@@ -280,6 +280,10 @@ export function createCustomFieldsWidget(
   let currentFields: Record<string, string> = {};
   let fieldDefs: JournalCustomFieldDef[] = [];
   let knownKeys: string[] = [];
+  let lastDefsSig = '';
+  let lastKnownKeysSig = '';
+  let pendingRender = false;
+  let blurRenderTimer: number | null = null;
   let adderOpen = false;
   let draftKey = '';
   let draftType: JournalCustomFieldType = 'text';
@@ -290,6 +294,29 @@ export function createCustomFieldsWidget(
   let focusKeyAfterRender: string | null = null;
 
   container.classList.add(opts.compact ? 'journal-custom-section' : 'jp-custom-fields-section');
+
+  function isFocusedInside(): boolean {
+    return typeof document !== 'undefined' && container.contains(document.activeElement);
+  }
+
+  function requestRender(): void {
+    if (isFocusedInside()) {
+      pendingRender = true;
+      return;
+    }
+    render();
+  }
+
+  container.addEventListener('focusout', () => {
+    if (!pendingRender) return;
+    if (blurRenderTimer !== null) window.clearTimeout(blurRenderTimer);
+    blurRenderTimer = window.setTimeout(() => {
+      blurRenderTimer = null;
+      if (pendingRender && !isFocusedInside()) {
+        render();
+      }
+    }, 0);
+  });
 
   function setEntryFieldValue(key: string, value: string): void {
     const existing = findMatchingKey(currentFields, key);
@@ -306,6 +333,9 @@ export function createCustomFieldsWidget(
   }
 
   function render(): void {
+    pendingRender = false;
+    lastDefsSig = JSON.stringify(fieldDefs);
+    lastKnownKeysSig = JSON.stringify(knownKeys);
     container.innerHTML = '';
 
     // Merge journal schema defs first, then any ad-hoc keys already saved on this entry
@@ -870,12 +900,21 @@ export function createCustomFieldsWidget(
       return filterNonEmptyCustomFields(currentFields);
     },
     setKnownKeys(keys) {
-      knownKeys = Array.from(keys);
-      render();
+      const nextKeys = Array.from(keys);
+      const nextSig = JSON.stringify(nextKeys);
+      if (nextSig === lastKnownKeysSig) return;
+      knownKeys = nextKeys;
+      lastKnownKeysSig = nextSig;
+      if (!adderOpen) return;
+      requestRender();
     },
     setFieldDefs(defs) {
-      fieldDefs = sanitizeCustomFieldDefs(defs);
-      render();
+      const nextDefs = sanitizeCustomFieldDefs(defs);
+      const nextSig = JSON.stringify(nextDefs);
+      if (nextSig === lastDefsSig) return;
+      fieldDefs = nextDefs;
+      lastDefsSig = nextSig;
+      requestRender();
     },
     refresh() {
       render();
@@ -907,6 +946,7 @@ export function initJournalBookControls(opts: {
   type Mode = 'closed' | 'create' | 'rename' | 'delete';
   let mode: Mode = 'closed';
   let busy = false;
+  let lastSelectSig = '';
 
   function renderInline(): void {
     const active = opts.store.getActiveJournal();
@@ -981,21 +1021,28 @@ export function initJournalBookControls(opts: {
   function sync(): void {
     const books = opts.store.getJournals();
     const activeId = opts.store.getActiveJournalId();
-    opts.select.innerHTML = '';
-    for (const book of books) {
-      const opt = document.createElement('option');
-      opt.value = book.id;
+    const options = books.map((book) => {
       const cnt =
         book.id === activeId
           ? opts.store.getEntries().length
           : typeof book.entry_count === 'number'
             ? book.entry_count
             : null;
-      opt.textContent = cnt !== null ? `${book.name} (${cnt})` : book.name;
-      opts.select.appendChild(opt);
-    }
-    if (books.some((b) => b.id === activeId)) {
-      opts.select.value = activeId;
+      return { id: book.id, label: cnt !== null ? `${book.name} (${cnt})` : book.name };
+    });
+    const selectSig = JSON.stringify([activeId, options]);
+    if (selectSig !== lastSelectSig) {
+      lastSelectSig = selectSig;
+      opts.select.innerHTML = '';
+      for (const item of options) {
+        const opt = document.createElement('option');
+        opt.value = item.id;
+        opt.textContent = item.label;
+        opts.select.appendChild(opt);
+      }
+      if (books.some((b) => b.id === activeId)) {
+        opts.select.value = activeId;
+      }
     }
     opts.select.disabled = busy || books.length === 0;
     const canDelete = books.length > 1;

@@ -1,4 +1,4 @@
-# RawCharting v1.4.5 — Free Minimalist TradingView Alternative with AI Copilot, Bar Replay, Trade Journal & MT5 Bridge
+# RawCharting v1.4.6 — Free Minimalist TradingView Alternative with AI Copilot, Bar Replay, Trade Journal & MT5 Bridge
 
 > **100% free, open-source, lightweight TradingView alternative for Windows — built for MetaTrader 5 (MT5) traders.** Includes live MT5 streaming & direct order execution, free candle & bar replay, backtesting & Live Demo simulator, AI chart analysis copilot, Pine Script v5/v6 indicators, multi-chart synced layouts, SQLite FTS5 Trade Journal & analytics, price alerts, rich chart notes, and live market news — with zero subscriptions or paywalls.
 
@@ -9,6 +9,7 @@
 ## Table of Contents
 
 - [Why Choose RawCharting?](#why-choose-rawcharting)
+- [What's New in v1.4.6](#whats-new-in-v146)
 - [What's New in v1.4.5](#whats-new-in-v145)
 - [What's New in v1.4.4](#whats-new-in-v144)
 - [What's New in v1.4.3](#whats-new-in-v143)
@@ -46,6 +47,11 @@ Most modern charting platforms gate essential workflows behind costly recurring 
 - **Local-First Privacy** — User data lives cleanly in `%LOCALAPPDATA%\RawCharting\profile\database\rawcharting.db` (SQLite WAL + FTS5 trigram search) with daily rolling backups and multi-profile browser storage isolation.
 
 ---
+
+## What's New in v1.4.6
+
+- **Non-Interrupting Trade Journal Editing During Auto-Sync**: Split MT5 sync spinner updates into a lightweight `sync_status` event, stopped the Custom Fields widget and journal book dropdown from rebuilding when unchanged, deferred Custom Fields re-renders while focused inside, protected focused editor fields from background reloads, and patched live MT5 broker updates in place (preserving title, notes, cursor, undo history, tags, and custom fields).
+- **Incremental MT5 Journal Auto-Sync & Cashflow Merging**: Background autosync now fetches only `max(start_date_ms, min(now - 24h, last_synced_at) - 24h)` instead of re-reading the entire history every ~20 seconds — covering today + yesterday across all timezones, automatically widening across any offline gap, and keeping boundary swing trades via full-position lookups. Cashflows merge by `deal_ticket` (`merge_cashflows: true`) without dropping older deposits/withdrawals, incremental audit merges keep reconciliation accurate, and changing `start_date_ms` clears `last_synced_at` so the next sync scans the full new range. Full scans remain on first sync and manual **Sync MT5**.
 
 ## What's New in v1.4.5
 
@@ -253,7 +259,7 @@ All personal data stays cleanly separated from application code inside your Wind
 - **Creating a Local/Maintainer Release Package**:
   1. Update `"version"` in `version.json`, `frontend/package.json`, and `frontend/package-lock.json`.
   2. Run **`build_release.bat`** (or `build_release.bat --no-pause`) to compile `frontend/dist/` and package `release/RawCharting-v<version>-win64.zip` cleanly excluding `data/`, `config.json`, `backend/.venv/`, and `frontend/node_modules/`.
-  3. Attach the generated archive to a matching GitHub Release tag (e.g. `v1.4.5`).
+  3. Attach the generated archive to a matching GitHub Release tag (e.g. `v1.4.6`).
 
 ---
 

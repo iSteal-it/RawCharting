@@ -631,3 +631,38 @@ class StorageTests(unittest.TestCase):
         reloaded = s.get_preferences()
         self.assertEqual(reloaded["drawing_tool_defaults"], {})
         self.assertEqual(reloaded["drawing_tool_templates"], {})
+
+    def test_incremental_sync_merges_cashflows_without_dropping_older_ops(self):
+        store = self.store
+        store.bind_journal_terminal("default", "terminal.exe", "acct")
+        op_jan = dict(deal_ticket=101, op_type="DEPOSIT", time_ms=1000, amount=500.0, comment="Jan deposit")
+        op_feb_old = dict(deal_ticket=102, op_type="WITHDRAWAL", time_ms=2000, amount=-50.0, comment="Old")
+        op_feb_new = dict(deal_ticket=102, op_type="WITHDRAWAL", time_ms=2000, amount=-55.0, comment="Updated")
+        op_mar = dict(deal_ticket=103, op_type="DEPOSIT", time_ms=3000, amount=100.0, comment="Mar deposit")
+
+        # Full sync seeds both older cashflows.
+        store.bulk_sync_mt5_journal_entries(
+            "acct", [], terminal_path="terminal.exe", cashflows=[op_jan, op_feb_old], merge_cashflows=False
+        )
+        # Incremental sync with overlapping + new cashflow keeps op_jan, updates op_feb, adds op_mar.
+        store.bulk_sync_mt5_journal_entries(
+            "acct", [], terminal_path="terminal.exe", cashflows=[op_feb_new, op_mar], merge_cashflows=True
+        )
+        merged = store.journal_data("default")["cashflows"]["acct"]
+        self.assertEqual([op["deal_ticket"] for op in merged], [101, 102, 103])
+        self.assertEqual(merged[1]["amount"], -55.0)
+        self.assertEqual(merged[1]["comment"], "Updated")
+
+        # Incremental sync with empty cashflows keeps all prior records intact.
+        store.bulk_sync_mt5_journal_entries(
+            "acct", [], terminal_path="terminal.exe", cashflows=[], merge_cashflows=True
+        )
+        kept = store.journal_data("default")["cashflows"]["acct"]
+        self.assertEqual([op["deal_ticket"] for op in kept], [101, 102, 103])
+
+        # Full sync still replaces cashflows outright.
+        store.bulk_sync_mt5_journal_entries(
+            "acct", [], terminal_path="terminal.exe", cashflows=[op_mar], merge_cashflows=False
+        )
+        replaced = store.journal_data("default")["cashflows"]["acct"]
+        self.assertEqual([op["deal_ticket"] for op in replaced], [103])

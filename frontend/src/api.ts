@@ -1059,6 +1059,7 @@ export const api = {
     trades: JournalEntrySavePayload[];
     prune_stale_open?: boolean;
     cashflows?: Mt5BalanceOperation[];
+    merge_cashflows?: boolean;
     equity?: {time:number; val:number};
     known_revision?: string;
   }) =>
